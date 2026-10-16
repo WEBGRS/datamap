@@ -271,6 +271,7 @@ table.data td.rank { color: var(--muted); font-variant-numeric: tabular-nums; }
 }
 @media (max-width: 900px) {
   .app { grid-template-columns: 1fr; }
-  .panel { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--border); }
+  /* Map first, controls under it */
+  .panel { order: 2; position: static; max-height: none; border-right: 0; border-top: 1px solid var(--border); }
 }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
