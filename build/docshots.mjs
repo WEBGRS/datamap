@@ -25,5 +25,14 @@ await shot("hero-us-gdp", "us-gdp");
 await shot("county-growth", "county-growth", "light", 2600);
 await shot("dark-world", "world-life", "dark", 1600);
 await setTheme("light");
-await browser.close();
+// Link preview card
+await page.setViewportSize({ width: 1200, height: 630 });
+await page.addStyleTag({ content: "#webgrs-feedback { display: none !important }" });
+await page.$eval("#panel", (n) => n.scrollTo(0, 0));
+await page.selectOption("#sampleSel", "us-gdp");
+await page.waitForTimeout(800);
+await page.$eval("#panel", (n) => n.scrollTo(0, 0));
+await page.screenshot({ path: path.join(DOCS, "share.jpg"), type: "jpeg", quality: 88 });
+await Promise.race([browser.close(), new Promise((f) => setTimeout(f, 5000))]);
 for (const f of fs.readdirSync(DOCS)) console.log("   ", f, (fs.statSync(path.join(DOCS, f)).size / 1024).toFixed(0) + "KB");
+process.exit();

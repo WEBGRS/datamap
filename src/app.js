@@ -109,6 +109,8 @@ function dropSampleLabels() {
   if (SAMPLES[S.sample]) {
     const s = sampleState(S.sample);
     for (const f of LABEL_FIELDS) if (String(S[f]) === String(s[f])) S[f] = DEFAULTS[f];
+    // A diverging scale only means something around the sample's own center.
+    if (s.kind === "diverging" && S.kind === "diverging") { S.kind = "sequential"; S.method = "quantile"; }
   }
   S.sample = "";
 }
@@ -310,7 +312,8 @@ async function detectMap(parsed, keyIndex) {
   const mine = scores[S.map];
   const best = Object.entries(scores).sort((a, b) => b[1] - a[1])[0];
   // Only switch on a decisive win, so a partly-matching dataset is never yanked away.
-  if (best[0] !== S.map && best[1] >= 0.6 && best[1] > mine + 0.3) return best[0];
+  // When nothing fits the current map, a smaller share is decisive.
+  if (best[0] !== S.map && best[1] >= (mine ? 0.6 : 0.3) && best[1] > mine + 0.25) return best[0];
   return null;
 }
 const indexCache = new Map();
@@ -361,7 +364,7 @@ function compute() {
   const fmt = makeFormatter({ ...fmtOpts, unit: S.unit });
   // Legend ticks drop the unit — it already sits in the legend title, and
   // repeating it on every tick makes adjacent labels collide.
-  const fmtTick = makeFormatter(fmtOpts);
+  const fmtTick = makeFormatter({ ...fmtOpts, tick: true });
 
   // Continuous diverging runs the same distance either side of the center.
   const span = Math.max(Math.abs(max - center), Math.abs(min - center)) || 1;
@@ -419,7 +422,7 @@ function drawMap({ size, paint }) {
   // The neutral class of a diverging scale is nearly the no-data grey, so hatch no-data.
   if (S.kind === "diverging") {
     svg.prepend(el("defs", {}, el("pattern", { id: "nodata", width: 5, height: 5, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
-      el("rect", { width: 5, height: 5, fill: na }), el("rect", { width: 1.2, height: 5, fill: paint(getCss("--axis")) }))));
+      el("rect", { width: 5, height: 5, fill: na }), el("rect", { width: 1.2, height: 5, fill: paint(getCss("--hatch")) }))));
     na = "url(#nodata)";
   }
   for (const f of feats) {
@@ -568,11 +571,12 @@ function renderLegend() {
     ));
   } else {
     const bins = el("div", { class: "lg-bins" });
+    const w = binWidth(breaks.map(fmt), 10.5);
     // Zero-width leading cell so the scale's lower bound is labelled too.
     if (breaks[0] < breaks[1]) bins.append(el("div", { class: "lg-bin start" }, el("i", { style: "width:0;margin-right:2px" }), el("span", {}, fmt(breaks[0]))));
     for (let i = 0; i < colors.length; i++) {
       bins.append(el("div", { class: "lg-bin" + (i === 0 ? " first" : "") + (i === colors.length - 1 ? " last" : "") },
-        el("i", { style: `background:${cvd(colors[i])};margin-right:2px` }),
+        el("i", { style: `background:${cvd(colors[i])};width:${w}px;margin-right:2px` }),
         el("span", {}, fmt(breaks[i + 1]))
       ));
     }
@@ -583,8 +587,31 @@ function renderLegend() {
   if (missing) kids.push(el("div", { class: "lg-na" }, el("i", { class: S.kind === "diverging" ? "hatch" : "" }), `无数据 No data ${missing}`));
   if (view.note) kids.push(el("div", { class: "lg-na" }, view.note));
   host.replaceChildren(...kids);
+  thinTicks();
 }
 
+/** On a narrow screen, hide ticks that would touch a neighbour. The two ends always stay. */
+function thinTicks() {
+  const spans = $$("#legend .lg-bin span");
+  const box = (n) => { const g = document.createRange(); g.selectNodeContents(n); return g.getBoundingClientRect(); };
+  const shown = [];
+  for (const n of [spans.at(-1), ...spans.slice(0, -1)].filter(Boolean)) {
+    const b = box(n), hit = shown.some((o) => b.left < o.right + 3 && b.right > o.left - 3);
+    n.style.visibility = hit ? "hidden" : "";
+    if (!hit) shown.push(b);
+  }
+}
+
+const ruler = document.createElement("canvas").getContext("2d");
+const textWidth = (t, px, weight = 400) => {
+  ruler.font = `${weight} ${px}px ${getComputedStyle(document.body).fontFamily}`;
+  return ruler.measureText(t).width;
+};
+/** Cell width that keeps neighbouring ticks apart. The first tick starts at the edge, the rest are centered. */
+const binWidth = (ticks, px) => {
+  const w = ticks.map((t) => textWidth(t, px));
+  return Math.ceil(Math.max(46, ...w.slice(1).map((x, i) => (i ? w[i] / 2 : w[0]) + x / 2 + 6)));
+};
 const legendEnds = () => (S.kind === "diverging" ? [view.lo, view.center, view.hi] : [view.lo, view.hi]);
 const centerNote = () => `等于中心值 At center ${view.fmtTick(view.center)}`;
 const missingCount = () => geo.features.filter((f) => !Number.isFinite(view.join.values.get(f.id))).length;
@@ -689,8 +716,6 @@ function serializeSVG() {
   const [, , W, H] = MAPS[S.map].viewBox;
   const X = 20, ink = getCss("--text-primary"), ink2 = getCss("--text-secondary"), muted = getCss("--muted"), surface = getCss("--surface-1"), axis = getCss("--axis");
   const font = getComputedStyle(document.body).fontFamily.replace(/"/g, "'");
-  const ruler = document.createElement("canvas").getContext("2d");
-  const width = (t, px, weight = 400) => { ruler.font = `${weight} ${px}px ${font}`; return ruler.measureText(t).width; };
   const root = el("svg", { width: W, role: "img" });
   let y = 14;
   const text = (t, x, ty, px, fill, { weight = 400, anchor = "start" } = {}) =>
@@ -700,7 +725,7 @@ function serializeSVG() {
     let line = "";
     const flush = () => { if (line.trim()) { y += px * 1.35; text(line.trim(), X, y - px * 0.3, px, fill, { weight }); } line = ""; };
     for (const w of t.match(/[\u2e80-\uffef]|[^\s\u2e80-\uffef]+\s*|\s+/gu) || []) {
-      if (line && width(line + w.trimEnd(), px, weight) > W - 2 * X) flush();
+      if (line && textWidth(line + w.trimEnd(), px, weight) > W - 2 * X) flush();
       line += w;
     }
     flush();
@@ -727,7 +752,7 @@ function serializeSVG() {
       x += w + 30;
     } else {
       const ticks = breaks.map(fmtTick);
-      const w = Math.min((W - 2 * X - 170) / colors.length, Math.max(46, ...ticks.map((t) => width(t, 11) + 10)));
+      const w = Math.min((W - 2 * X - 170) / colors.length, binWidth(ticks, 11));
       colors.forEach((c, i) => root.append(el("rect", { x: x + i * w, y, width: w - 2, height: 12, rx: 2, fill: c })));
       ticks.forEach((t, i) => {
         if (i === 0 && breaks[0] === breaks[1]) return;
@@ -736,7 +761,7 @@ function serializeSVG() {
       x += colors.length * w + 30;
     }
     const chip = (fill, t) => {
-      const w = 20 + width(t, 12) + 18;
+      const w = 20 + textWidth(t, 12) + 18;
       if (x + w > W) { x = X; y += 34; }
       root.append(el("rect", { x, y, width: 14, height: 12, rx: 3, fill, stroke: axis, "stroke-width": 0.6 }));
       text(t, x + 20, y + 10.5, 12, muted);
@@ -1001,6 +1026,7 @@ function applyTheme() {
 function refresh() {
   // While another basemap loads, settings change but the old map is not redrawn with them.
   if (geo?.key !== S.map) { syncInputs(); return; }
+  hideTip(); // it describes the old data
   compute();
   syncColumnPickers();
   renderMap();
@@ -1054,6 +1080,7 @@ async function boot() {
   }
   addEventListener("resize", debounce(() => {
     fitText();
+    thinTicks();
     if (view && geo?.key === S.map && Math.abs(labelSize() - drawnLabelSize) > 0.5) renderMap();
   }, 150));
   $("#btnPNG").addEventListener("click", () => exportPNG(2));

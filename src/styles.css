@@ -13,6 +13,7 @@
   --accent: #2a78d6;
   --pressed: #256abf;
   --nodata: #ebeae5;
+  --hatch: #c3c2b7;
   --ocean: #f3f2ee;
   --critical: #d03b3b;
   --warning: #fab219;
@@ -36,7 +37,7 @@
     --accent: #3987e5;
     --good: #0ca30c;
     --critical: #ef6a6a;
-    --nodata: #262624;
+    --nodata: #262624; --hatch: #77756f;
     --ocean: #232322;
     --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .35);
   }
@@ -55,7 +56,7 @@
   --accent: #3987e5;
   --good: #0ca30c;
   --critical: #ef6a6a;
-  --nodata: #262624;
+  --nodata: #262624; --hatch: #77756f;
   --ocean: #232322;
   --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .35);
 }
@@ -250,7 +251,7 @@ svg#map text.lbl {
 .lg-cont-labels { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 4px; }
 .lg-na { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
 .lg-na i { width: 14px; height: 12px; border-radius: 3px; background: var(--nodata); border: 1px solid var(--border); display: inline-block; flex: none; }
-.lg-na i.hatch { background: repeating-linear-gradient(45deg, var(--nodata) 0 2.5px, var(--axis) 2.5px 3.5px); }
+.lg-na i.hatch { background: repeating-linear-gradient(45deg, var(--nodata) 0 2.5px, var(--hatch) 2.5px 3.5px); }
 
 /* ---------- stats + table ---------- */
 .tiles { display: flex; gap: 10px; flex-wrap: wrap; }
@@ -298,7 +299,8 @@ table.data td.rank { color: var(--muted); font-variant-numeric: tabular-nums; }
   .panel { order: 2; position: static; max-height: none; border-right: 0; border-top: 1px solid var(--border); }
 
   /* Fingers need bigger targets, and iOS zooms the page on inputs under 16px. */
-  .panel select, .panel input[type="text"], .panel input[type="number"], .panel textarea { font-size: 16px; min-height: 40px; }
+  .panel select, .panel input[type="text"], .panel input[type="number"], .panel textarea { font-size: 16px; }
+  .panel select, .panel input[type="text"], .panel input[type="number"] { min-height: 40px; }
   .btn, .seg button, .check, .panel input[type="range"] { min-height: 40px; }
   .check { margin: 0; }
   .check input { width: 20px; height: 20px; }

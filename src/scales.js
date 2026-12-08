@@ -132,7 +132,7 @@ export function classify(value, breaks, center = null) {
 
 // ---- formatting ----
 const LOCALE = "en-US";
-export function makeFormatter({ style = "auto", decimals = null, unit = "", values = [] } = {}) {
+export function makeFormatter({ style = "auto", decimals = null, unit = "", values = [], tick = false } = {}) {
   const abs = values.filter(Number.isFinite).map(Math.abs);
   const peak = abs.length ? Math.max(...abs) : 0;
   let opts, notation;
@@ -152,6 +152,8 @@ export function makeFormatter({ style = "auto", decimals = null, unit = "", valu
   } else {
     opts = { maximumFractionDigits: decimals != null ? decimals : 0 };
   }
+  // Legend ticks sit side by side: $281B, not $281.38B.
+  if (tick && notation) opts = { ...opts, minimumFractionDigits: undefined, maximumFractionDigits: undefined, maximumSignificantDigits: 3 };
   const nf = new Intl.NumberFormat(LOCALE, { ...opts, ...(notation ? { notation, compactDisplay: "short" } : {}) });
   return (v) => (Number.isFinite(v) ? nf.format(v) + (unit ? " " + unit : "") : "—");
 }

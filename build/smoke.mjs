@@ -161,8 +161,8 @@ page.on("download", (d) => dl.push(d.suggestedFilename()));
 await page.selectOption("#sampleSel", "us-gdp");
 await page.waitForTimeout(900);
 for (const id of ["#btnSVG", "#btnCSV", "#btnPNG"]) {
-  await page.click(id);
-  await page.waitForTimeout(1400);
+  // Wait for the file itself: PNG encoding time depends on machine load.
+  await Promise.all([page.waitForEvent("download", { timeout: 8000 }).catch(() => {}), page.click(id)]);
 }
 console.log("\ndownloads:", dl.join(", ") || "(none)");
 if (dl.length < 3) errors.push("exports produced only " + dl.length + " files");
@@ -173,6 +173,7 @@ await page.waitForTimeout(700);
 await stat("mobile");
 await page.screenshot({ path: path.join(SHOTS, "mobile.png"), fullPage: true });
 
-await browser.close();
+// Edge sometimes never confirms the close; exiting ends it anyway.
+await Promise.race([browser.close(), new Promise((f) => setTimeout(f, 5000))]);
 console.log("\n" + (errors.length ? "PROBLEMS:\n - " + errors.join("\n - ") : "no console/page errors, no layout overflow"));
 process.exit(errors.length ? 1 : 0);

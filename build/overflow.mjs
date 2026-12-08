@@ -29,4 +29,6 @@ const bad = await page.evaluate(() => {
     .slice(0, 20);
 });
 console.log("viewport 420 — overflowing:", bad.length ? "\n  " + bad.join("\n  ") : "none");
-await browser.close();
+// Edge sometimes never confirms the close; exiting ends it anyway.
+await Promise.race([browser.close(), new Promise((f) => setTimeout(f, 5000))]);
+process.exit();

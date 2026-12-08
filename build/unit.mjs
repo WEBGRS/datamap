@@ -149,7 +149,7 @@ if (fs.existsSync(path.join(HERE, "SAGDP1.csv"))) {
     for (const f of FILES) fs.copyFileSync(path.join(HERE, f), path.join(dir, f));
     if (file) fs.writeFileSync(path.join(dir, file), edit(fs.readFileSync(path.join(dir, file), "latin1")), "latin1");
     const out = path.join(dir, "samples.js");
-    const { status } = spawnSync(process.execPath, [path.join(ROOT, "build/build-samples.mjs")], { env: { ...process.env, SRC: dir, OUT: out } });
+    const { status } = spawnSync(process.execPath, [path.join(HERE, "build-samples.mjs")], { env: { ...process.env, SRC: dir, OUT: out } });
     const result = [status === 0, fs.existsSync(out)];
     fs.rmSync(dir, { recursive: true });
     return result;

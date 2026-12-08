@@ -86,6 +86,7 @@ await settle(600);
 check("clicking a region selects it", (await page.$$('[data-id="48"].sel')).length === 1);
 check("clicking a region opens the table", await page.$eval("#tableView", (e) => e.open));
 
-await browser.close();
+// Edge sometimes never confirms the close; exiting ends it anyway.
+await Promise.race([browser.close(), new Promise((f) => setTimeout(f, 5000))]);
 console.log(fails.length ? `\n${fails.length} FAILING: ${fails.join(", ")}` : "\nall regression checks pass");
 process.exit(fails.length ? 1 : 0);

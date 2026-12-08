@@ -51,6 +51,10 @@ await test("#2 a title the visitor wrote is kept", async (p) => {
   await open(p); await p.fill("#chartTitle", "My cats"); await paste(p, CATS);
   return want("title", await val(p, "#chartTitle"), "My cats") + want("source", await val(p, "#sourceInput"), "");
 });
+await test("#2 own data after a diverging sample starts on a plain scale", async (p) => {
+  await open(p); await p.selectOption("#sampleSel", "us-growth"); await wait(p); await paste(p, CATS);
+  return want("type", await p.$eval('[data-k="sequential"]', (b) => b.getAttribute("aria-pressed")), "true");
+});
 await test("#2 upload uses the file name as title", async (p) => {
   await open(p);
   const up = async (name) => { await p.setInputFiles("#file", { name, mimeType: "text/csv", buffer: Buffer.from(CATS) }); await wait(p, 1100); };
@@ -157,6 +161,23 @@ await test("#23 legend has one cell per class", async (p) => {
   await paste(p, "CA,5");
   return want("cells", [a, diff, await cells()], [["1", "100"], true, ["5"]]);
 });
+for (const [where, opts] of [["desktop", {}], ["phone", PHONE]]) {
+  await test(`legend ticks never overlap, ${where}`, async (p) => {
+    await open(p);
+    let bad = "";
+    for (const k of ["us-gdp", "us-gdp-pc", "us-growth", "us-pop", "world-gdp", "world-gdp-pc", "world-pop", "world-life"]) for (const n of [5, 7]) {
+      await p.selectOption("#sampleSel", k);
+      await p.waitForFunction((m) => (document.querySelectorAll("svg#map .region").length > 60) === m, SAMPLES[k].map === "world");
+      await p.$eval("#binsInput", (e, v) => { e.value = v; e.dispatchEvent(new Event("input")); }, n); await wait(p, 150);
+      const hit = await p.evaluate(() => {
+        const r = [...document.querySelectorAll(".lg-bin span")].filter((e) => e.style.visibility !== "hidden").map((e) => { const g = document.createRange(); g.selectNodeContents(e); return g.getBoundingClientRect(); });
+        return r.some((x, i) => i && x.left < r[i - 1].right + 1) || r.at(-1).right > innerWidth;
+      });
+      if (hit) bad += `${k}/${n} `;
+    }
+    return bad;
+  }, opts);
+}
 await test("#24 both ends of a diverging scale cannot share a color", async (p) => {
   await open(p); await DIV(p, ZEROS);
   return want("blue disabled", await p.$eval('.swatches[data-hue="hue2"] .swatch', (b) => b.disabled), true);
@@ -184,6 +205,10 @@ await test("#14 unreadable values are listed", async (p) => {
 await test("#3 shared county names switch to counties and ask for the state", async (p) => {
   await open(p); await paste(p, "County,V\nCook County,1\nOrange County,2\nJefferson County,3\nWashington County,4");
   return want("result", [await val(p, "#mapSel"), /4 行未匹配/.test(await txt(p, "#status")), /不止一个地区/.test(await p.$eval("#tableHost", (e) => e.textContent))], ["us-counties", true, true]);
+});
+await test("#4 half countries, half continents: world map, continents unmatched", async (p) => {
+  await open(p); await paste(p, "Africa,1500\nLatin America,660\nFrance,68\nChina,1400");
+  return want("result", [await val(p, "#mapSel"), /Matched 2 /.test(await txt(p, "#status")), /2 行未匹配/.test(await txt(p, "#status"))], ["world", true, true]);
 });
 await test("#19 Chinese, Western and UTF-16 CSV files", async (p) => {
   await open(p);
@@ -228,7 +253,9 @@ await test("#9 a tap shows the value and the page stays put", async (p) => {
   await open(p); await p.tap('[data-id="48"]'); await wait(p, 900);
   const s = await p.evaluate(() => ({ y: scrollY, tip: getComputedStyle(document.querySelector(".tooltip")).opacity, t: document.querySelector(".tooltip").textContent }));
   const over = await p.evaluate(() => { const r = document.querySelector("table.data td.num").getBoundingClientRect(); return r.right > innerWidth; });
-  return want("tap", [s.y, s.tip, s.t.includes("Texas"), over], [0, "1", true, false]);
+  await p.selectOption("#sampleSel", "us-pop"); await wait(p);
+  const stale = await p.$eval(".tooltip", (e) => getComputedStyle(e).opacity);
+  return want("tap", [s.y, s.tip, s.t.includes("Texas"), over, stale], [0, "1", true, false, "0"]);
 }, PHONE);
 await test("#9 a desktop click keeps the page still and marks the row", async (p) => {
   await open(p); await p.click('[data-id="54"]'); await wait(p, 900);
@@ -252,7 +279,7 @@ await test("#33 touch targets and input text are large enough", async (p) => {
     ...[...document.querySelectorAll(".panel button:not(.warn), .panel select, .panel .check, .panel input[type=range], .toolbar button")].filter((e) => e.offsetParent && e.getBoundingClientRect().height < 39.5).map((e) => "h " + (e.id || e.className || e.textContent)),
     ...[...document.querySelectorAll(".panel select, .panel textarea, .panel input[type=text], .panel input[type=number]")].filter((e) => parseFloat(getComputedStyle(e).fontSize) < 16).map((e) => "font " + (e.id || e.tagName)),
   ]);
-  return small.length ? small.join(", ") : "";
+  return (small.length ? small.join(", ") : "") + ((await p.$eval("#raw", (e) => e.offsetHeight)) < 120 ? " paste box too short" : "");
 }, PHONE);
 
 // --- keyboard and contrast
