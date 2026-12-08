@@ -132,6 +132,7 @@ export const MID = { light: "#f0efec", dark: "#383835" };
  */
 export function buildRamp({ kind, hue = "blue", hue2 = "red", n = 5, mode = "light", reverse = false }) {
   let colors;
+  if (n === 1) return [kind === "diverging" ? MID[mode] : rampAt(hue, 3, 0.02, 0.95)[1]];
   if (kind === "diverging") {
     const half = Math.floor(n / 2);
     const odd = n % 2 === 1;

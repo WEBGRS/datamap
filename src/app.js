@@ -1,13 +1,15 @@
-import { buildRamp, rampInterpolator, HUES, simulateCVD, contrast } from "./color.js";
+import { buildRamp, rampInterpolator, HUES, MID, simulateCVD } from "./color.js";
 import { computeBreaks, classify, makeFormatter } from "./scales.js";
-import { parseTable, guessColumns, toNumber } from "./parse.js";
+import { parseTable, guessColumns, decodeText } from "./parse.js";
 import { buildIndex, joinRows, resolve } from "./match.js";
 import { SAMPLES } from "./samples.js";
+import { LEGACY_CSV, LEGACY_TEXT, LEGACY_UNITS, hash } from "./legacy.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const SVG_TAGS = new Set(["svg", "path", "g", "text", "rect", "defs", "pattern", "linearGradient", "stop"]);
 const el = (tag, attrs = {}, ...kids) => {
-  const n = tag === "svg" || tag === "path" || tag === "g" || tag === "text" || tag === "rect"
+  const n = SVG_TAGS.has(tag)
     ? document.createElementNS("http://www.w3.org/2000/svg", tag)
     : document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -83,19 +85,83 @@ const DEFAULTS = {
   title: "",
   subtitle: "",
   source: "",
+  fileTitle: "", // title taken from an uploaded file name
 };
 let S = { ...DEFAULTS };
 const geoCache = new Map();
-let geo = null;      // { features, outline, index }
+let geo = null;      // { key, features, outline, index }
 let view = null;     // derived render data
 let selected = null;
+let lastGood = null; // settings behind the map on screen
 
-const save = () => { try { localStorage.setItem("datamap.v1", JSON.stringify(S)); } catch {} };
+// What a sample says about its own data. It must not outlive that data.
+const LABEL_FIELDS = ["title", "subtitle", "source", "unit", "fmtStyle", "decimals", "center"];
+const sampleState = (key) => {
+  const s = SAMPLES[key];
+  return {
+    sample: key, map: s.map, raw: s.csv, title: s.title, subtitle: s.subtitle || "", source: s.source || "",
+    unit: s.unit || "", fmtStyle: s.fmtStyle || "auto", method: s.method || "quantile", kind: s.kind || "sequential",
+    hue: s.hue || "blue", center: s.center ?? 0, decimals: s.decimals ?? "",
+  };
+};
+/** The data is no longer the sample's: drop every label the visitor did not write. */
+function dropSampleLabels() {
+  if (SAMPLES[S.sample]) {
+    const s = sampleState(S.sample);
+    for (const f of LABEL_FIELDS) if (String(S[f]) === String(s[f])) S[f] = DEFAULTS[f];
+  }
+  S.sample = "";
+}
+
+// An untouched sample is stored by name only, so visitors get its current numbers.
+const save = () => {
+  const out = { ...S, v: 2 };
+  delete out._autoCols;
+  if (S.sample) {
+    const s = sampleState(S.sample);
+    delete out.raw;
+    for (const f of LABEL_FIELDS) if (String(S[f]) === String(s[f])) delete out[f];
+  }
+  try { localStorage.setItem("datamap.v1", JSON.stringify(out)); } catch {}
+};
+/** Sessions saved before v2 hold the full sample text and its old labels. */
+function migrate(j) {
+  const key = j.raw ? LEGACY_CSV[hash(j.raw)] : j.sample;
+  const own = !SAMPLES[key];
+  for (const f of ["title", "subtitle", "source"]) if (LEGACY_TEXT.has(hash(j[f] || ""))) delete j[f];
+  if (!own || !("title" in j)) {
+    if (LEGACY_UNITS.includes(j.unit)) delete j.unit;
+    for (const f of ["fmtStyle", "decimals", "center"]) delete j[f];
+  }
+  if (own) j.sample = "";
+  else { j.sample = key; delete j.raw; }
+  return j;
+}
 const load = () => {
+  let j = null;
   try {
-    const j = JSON.parse(localStorage.getItem("datamap.v1") || "null");
-    if (j && typeof j === "object") S = { ...DEFAULTS, ...j };
-  } catch {}
+    j = JSON.parse(localStorage.getItem("datamap.v1") || "null");
+    if (j && !j.v) j = migrate(j);
+  } catch { j = null; }
+  if (!j || typeof j !== "object") j = {};
+  // Skip anything this version does not know, so a renamed option cannot blank the page.
+  const allowed = {
+    map: MAPS, projection: PROJECTIONS, method: METHODS, hue: HUES, hue2: HUES, sample: { ...SAMPLES, "": 1 },
+    kind: { sequential: 1, diverging: 1 }, labels: { none: 1, auto: 1, value: 1 }, theme: { auto: 1, light: 1, dark: 1 },
+    fmtStyle: { auto: 1, number: 1, compact: 1, percent: 1, currency: 1 }, cvd: { none: 1, protanopia: 1, deuteranopia: 1, tritanopia: 1 },
+    bins: { 3: 1, 4: 1, 5: 1, 6: 1, 7: 1 },
+  };
+  for (const k of Object.keys(j)) {
+    const ok = k in DEFAULTS && (allowed[k] ? Object.hasOwn(allowed[k], j[k])
+      : ["keyIndex", "valueIndex"].includes(k) ? Number.isInteger(j[k]) && j[k] >= 0
+      : ["center", "decimals"].includes(k) ? ["string", "number"].includes(typeof j[k]) // text box content
+      : typeof j[k] === typeof DEFAULTS[k]);
+    if (!ok) delete j[k];
+  }
+  const sample = j.sample ?? (j.raw ? "" : DEFAULTS.sample);
+  S = { ...DEFAULTS, ...(sample ? sampleState(sample) : {}), ...j, sample };
+  if (sample) S.raw = SAMPLES[sample].csv;
+  if (!("keyIndex" in j)) S._autoCols = true;
 };
 
 const effMode = () =>
@@ -106,7 +172,8 @@ const effMode = () =>
 // needs a visible, progressing indicator or the map just looks frozen.
 function showLoading(label) {
   const host = $("#mapWrap");
-  if (!host || $("#loading")) return;
+  hideLoading();
+  $("#mapError")?.remove();
   host.append(el("div", { id: "loading", class: "loading" },
     el("div", { class: "spinner" }),
     el("div", { class: "loading-text" }, `正在加载${label}底图… Loading basemap…`),
@@ -121,6 +188,12 @@ function setLoadingProgress(pct) {
   if (out) out.textContent = Math.round(pct * 100) + "%";
 }
 const hideLoading = () => $("#loading")?.remove();
+function showMapError(err, retry) {
+  $("#mapWrap").append(el("div", { id: "mapError", class: "map-error" + (geo ? " over" : ""), role: "alert" },
+    el("div", {}, `底图加载失败 Basemap failed to load (${err.message})`),
+    geo ? el("div", {}, "仍显示原来的地图 Still showing the previous map") : null,
+    el("button", { class: "btn", type: "button", onclick: () => { $("#mapError")?.remove(); retry(); } }, "重试 Retry")));
+}
 
 /** fetch + JSON parse with download progress when the server sends a length. */
 async function fetchJSON(url, onProgress) {
@@ -145,39 +218,70 @@ async function fetchJSON(url, onProgress) {
 }
 
 // ---------------------------------------------------------------- data load
-async function ensureGeo() {
-  const def = MAPS[S.map];
-  if (geoCache.has(S.map)) { geo = geoCache.get(S.map); return; }
-  setStatus("加载地图数据… Loading map data…", "");
-  showLoading(def.label);
-  let topo, regions;
-  try {
-    [topo, regions] = await Promise.all([
-      fetchJSON(def.file, (pct) => setLoadingProgress(pct)),
-      fetch(def.regions).then((r) => r.json()),
-    ]);
-  } catch (err) {
-    hideLoading();
-    setStatus("", "");
-    $("#status").replaceChildren(
-      el("div", { class: "warn" }, `✗ 底图加载失败 Basemap failed to load: ${err.message}`),
-      el("div", { class: "" }, "检查网络后重选底图重试。Check your connection and pick the basemap again.")
-    );
-    throw err;
-  }
-  hideLoading();
+const inflight = new Map();
+function loadGeo(key) {
+  if (!inflight.has(key)) inflight.set(key, fetchGeo(key).finally(() => inflight.delete(key)));
+  return inflight.get(key);
+}
+async function fetchGeo(key) {
+  const def = MAPS[key];
+  const [topo, regions] = await Promise.all([
+    fetchJSON(def.file, (pct) => { if (S.map === key) setLoadingProgress(pct); }),
+    fetchJSON(def.regions),
+  ]);
   const fc = topojson.feature(topo, topo.objects[def.object]);
   const outline = def.outline
     ? topojson.mesh(topo, topo.objects[def.outline], (a, b) => a !== b || def.outline === "nation")
     : null;
   const g = {
+    key,
     features: fc.features.map((f) => ({ ...f, id: f.id == null ? "x-" + (f.properties?.name || "").toLowerCase().replace(/[^a-z]+/g, "-") : String(f.id) })),
     outline,
     index: buildIndex(regions, { idWidth: def.idWidth }),
     regions,
   };
-  geoCache.set(S.map, g);
-  geo = g;
+  geoCache.set(key, g);
+  return g;
+}
+
+/**
+ * Load the basemap S.map asks for, then draw. Only the newest request may draw.
+ * If it fails, `undo` puts the settings back to match the map still on screen.
+ */
+let showSeq = 0;
+async function showMap({ undo, retry }) {
+  const my = ++showSeq, key = S.map;
+  if (!geoCache.has(key)) {
+    setStatus("加载地图数据… Loading map data…", "");
+    showLoading(MAPS[key].label);
+    try { await loadGeo(key); } catch (err) {
+      if (my !== showSeq) return;
+      hideLoading();
+      setStatus("", "");
+      if (lastGood) undo();
+      refresh();
+      showMapError(err, retry);
+      return;
+    }
+    if (my !== showSeq) return;
+  }
+  hideLoading();
+  $("#mapError")?.remove();
+  geo = geoCache.get(key);
+  refresh();
+}
+
+function pickMap(key) {
+  S.map = key; S._autoCols = true; selected = null; autoNote = "";
+  return showMap({ undo: () => { S.map = lastGood.map; }, retry: () => pickMap(key) });
+}
+function pickSample(key) {
+  if (!SAMPLES[key]) return;
+  S = { ...S, ...sampleState(key), continuous: false, _autoCols: true };
+  autoNote = ""; selected = null;
+  $("#raw").value = S.raw;
+  syncInputs();
+  return showMap({ undo: () => { S = { ...lastGood }; $("#raw").value = S.raw; }, retry: () => pickSample(key) });
 }
 
 /**
@@ -193,11 +297,13 @@ async function detectMap(parsed, keyIndex) {
     if (geoCache.has(key)) indexCache.set(key, geoCache.get(key).index);
     else if (!indexCache.has(key)) {
       const def = MAPS[key];
-      const regions = await fetch(def.regions).then((r) => r.json());
+      const regions = await fetchJSON(def.regions);
       indexCache.set(key, buildIndex(regions, { idWidth: def.idWidth }));
     }
     const idx = indexCache.get(key);
-    return probe.filter((p) => resolve(idx, p).id).length / probe.length;
+    // A county name shared by several states still says "this is the county map".
+    const weight = { ambiguous: 0.65, none: 0, empty: 0 };
+    return probe.reduce((sum, p) => sum + (weight[resolve(idx, p).how] ?? 1), 0) / probe.length;
   };
   const scores = {};
   for (const key of Object.keys(MAPS)) scores[key] = await score(key);
@@ -212,19 +318,17 @@ let autoNote = "";
 
 /** Paste / upload entry point: re-guess columns, auto-pick the basemap, re-render. */
 async function onDataChanged() {
-  const parsed = parseTable(S.raw);
+  if (S.sample && S.raw !== SAMPLES[S.sample].csv) dropSampleLabels();
+  const { raw, map } = S;
+  const parsed = parseTable(raw);
   const g = parsed.columns.length ? guessColumns(parsed) : { keyIndex: 0, valueIndex: 1 };
+  S._autoCols = true;
   let target = null;
   try { target = await detectMap(parsed, g.keyIndex); } catch {}
-  if (target) {
-    S.map = target;
-    selected = null;
-    $("#mapSel").value = target;
-    await ensureGeo();
-    autoNote = `已自动切换到 Switched to「${MAPS[target].label}」`;
-  } else autoNote = "";
-  S._autoCols = true;
-  refresh();
+  if (S.raw !== raw || S.map !== map) return; // newer data or another map won
+  autoNote = target ? `已自动切换到 Switched to「${MAPS[target].label}」` : "";
+  if (target) { S.map = target; selected = null; }
+  return showMap({ undo: () => { S.map = lastGood.map; autoNote = ""; }, retry: onDataChanged });
 }
 
 // ---------------------------------------------------------------- pipeline
@@ -240,43 +344,61 @@ function compute() {
   }
   const join = joinRows(geo.index, parsed.rows, ki, vi);
   const values = [...join.values.values()].filter(Number.isFinite);
-  const { breaks, min, max, note } = computeBreaks(values, {
-    method: S.method,
-    n: +S.bins,
-    center: +S.center || 0,
-  });
-  const n = Math.max(2, breaks.length - 1);
+  // "3.5%" is stored as 0.035; the center box stays in percent.
+  const center = (+S.center || 0) / (join.percent ? 100 : 1);
+  const symmetric = S.method === "diverging" || S.method === "divergingEqual";
+  const { breaks, min, max, note } = computeBreaks(values, { method: S.method, n: +S.bins, center });
+  const n = breaks.length - 1;
   const mode = effMode();
-  const colors = buildRamp({ kind: S.kind, hue: S.hue, hue2: S.hue2, n, mode, reverse: S.reverse });
+  if (S.kind === "diverging" && S.hue === S.hue2) S.hue2 = S.hue === "red" ? "blue" : "red";
+  const colors = n > 0 ? buildRamp({ kind: S.kind, hue: S.hue, hue2: S.hue2, n, mode, reverse: S.reverse }) : [];
   const interp = rampInterpolator({ kind: S.kind, hue: S.hue, hue2: S.hue2, mode, reverse: S.reverse });
-  const fmtOpts = { style: S.fmtStyle, decimals: S.decimals === "" ? null : +S.decimals, values };
+  const fmtOpts = {
+    style: S.fmtStyle === "auto" && join.percent ? "percent" : S.fmtStyle,
+    decimals: S.decimals === "" ? null : Math.min(6, Math.max(0, Math.trunc(+S.decimals) || 0)),
+    values,
+  };
   const fmt = makeFormatter({ ...fmtOpts, unit: S.unit });
   // Legend ticks drop the unit — it already sits in the legend title, and
   // repeating it on every tick makes adjacent labels collide.
   const fmtTick = makeFormatter(fmtOpts);
 
+  // Continuous diverging runs the same distance either side of the center.
+  const span = Math.max(Math.abs(max - center), Math.abs(min - center)) || 1;
+  const [lo, hi] = S.kind === "diverging" ? [center - span, center + span] : [min, max];
+  // An even number of classes has no middle one for values exactly on the center.
+  const centerColor = S.kind === "diverging" && symmetric && n % 2 === 0 && values.includes(center) ? MID[mode] : null;
+
   const colorOf = (v) => {
     if (!Number.isFinite(v)) return null;
-    if (S.continuous) {
-      if (max === min) return interp(0.5);
-      let t = (v - min) / (max - min);
-      if (S.kind === "diverging") {
-        const span = Math.max(Math.abs(max - (+S.center || 0)), Math.abs(min - (+S.center || 0))) || 1;
-        t = (v - (+S.center || 0)) / (2 * span) + 0.5;
-      }
-      return interp(t);
-    }
-    const i = classify(v, breaks);
-    return i < 0 ? null : colors[Math.min(i, colors.length - 1)];
+    if (S.continuous) return interp(hi === lo ? 0.5 : (v - lo) / (hi - lo));
+    if (centerColor && v === center) return centerColor;
+    return colors[classify(v, breaks, symmetric ? center : null)];
   };
 
-  view = { parsed, join, values, breaks, colors, interp, fmt, fmtTick, min, max, note, colorOf, mode };
+  view = { parsed, join, values, breaks, colors, interp, fmt, fmtTick, min, max, lo, hi, center, centerColor, note, colorOf, mode };
 }
 
 // ---------------------------------------------------------------- render map
+const cvd = (hex) => (S.cvd === "none" ? hex : simulateCVD(hex, S.cvd));
+
+/** Labels are 9 units, or larger when a small screen would shrink them under 8px. */
+const labelSize = () => {
+  const w = $("#mapWrap").clientWidth - 20;
+  return w > 0 ? Math.min(24, Math.max(9, (8 * MAPS[S.map].viewBox[2]) / w)) : 9;
+};
+let drawnLabelSize = 9;
+
 function renderMap() {
+  drawnLabelSize = labelSize();
+  const svg = drawMap({ size: drawnLabelSize, paint: cvd });
+  $("#mapWrap").replaceChildren(svg);
+  wireMapEvents(svg);
+}
+
+/** Build the map. Exports call this with true colors and the standard label size. */
+function drawMap({ size, paint }) {
   const def = MAPS[S.map];
-  const host = $("#mapWrap");
   const [, , VW, VH] = def.viewBox;
   const svg = el("svg", { id: "map", viewBox: `0 0 ${VW} ${VH}`, role: "img", preserveAspectRatio: "xMidYMid meet" });
   svg.setAttribute("aria-label", (S.title || "数据地图 DataMap") + ": " + describeForSR());
@@ -293,15 +415,20 @@ function renderMap() {
   }
 
   const g = el("g", { class: "regions" });
-  const na = getCss("--nodata");
-  const cvd = (hex) => (S.cvd === "none" ? hex : simulateCVD(hex, S.cvd));
+  let na = paint(getCss("--nodata"));
+  // The neutral class of a diverging scale is nearly the no-data grey, so hatch no-data.
+  if (S.kind === "diverging") {
+    svg.prepend(el("defs", {}, el("pattern", { id: "nodata", width: 5, height: 5, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
+      el("rect", { width: 5, height: 5, fill: na }), el("rect", { width: 1.2, height: 5, fill: paint(getCss("--axis")) }))));
+    na = "url(#nodata)";
+  }
   for (const f of feats) {
     const v = view.join.values.get(f.id);
     const c = view.colorOf(v);
     const p = el("path", {
       class: "region hit" + (selected === f.id ? " sel" : ""),
       d: path(f) || "",
-      fill: cvd(c || na),
+      fill: c ? paint(c) : na,
       "data-id": f.id,
     });
     p.__f = f;
@@ -332,20 +459,19 @@ function renderMap() {
     cands.sort((a, b) => b.area - a.area);
     for (const c of cands) {
       const text = S.labels === "value" ? view.fmt(c.v) : c.short;
-      const tw = text.length * 5.2 + 4, th = 11;
+      const tw = text.length * size * 0.578 + 4, th = size + 2;
       if (c.w < tw || c.h < th || c.area < tw * th * 0.6) continue;
       const [cx, cy] = path.centroid(c.f);
       if (!Number.isFinite(cx)) continue;
       const box = { x0: cx - tw / 2 - 1, x1: cx + tw / 2 + 1, y0: cy - th / 2 - 1, y1: cy + th / 2 + 1 };
       if (overlaps(box)) continue;
       placed.push(box);
-      lg.append(el("text", { class: "lbl", x: cx.toFixed(1), y: (cy + 3).toFixed(1) }, text));
+      lg.append(el("text", { class: "lbl", x: cx.toFixed(1), y: (cy + size / 3).toFixed(1), style: `font-size:${size.toFixed(1)}px` }, text));
     }
     svg.append(lg);
   }
 
-  host.replaceChildren(svg);
-  wireMapEvents(svg);
+  return svg;
 }
 
 function shortLabel(region, f) {
@@ -361,7 +487,7 @@ function shortLabel(region, f) {
 }
 
 function describeForSR() {
-  const n = view.join.values.size;
+  const n = view.values.length;
   return `${n} 个地区着色，范围 ${view.fmt(view.min)} 至 ${view.fmt(view.max)} / ${n} regions colored, ${view.fmt(view.min)} to ${view.fmt(view.max)}`;
 }
 
@@ -378,7 +504,7 @@ function showTip(f, ev) {
   tip.replaceChildren(
     el("div", { class: "t-name" }, (zh ? zh + " · " : "") + name),
     el("div", { class: "t-val" },
-      el("i", { class: "t-chip", style: `background:${c || getCss("--nodata")}` }),
+      el("i", { class: "t-chip", style: `background:${cvd(c || getCss("--nodata"))}` }),
       Number.isFinite(v) ? view.fmt(v) : "无数据 no data"),
     rank ? el("div", { class: "t-meta" }, `第 ${rank.i} / ${rank.n} 位 Rank`) : null
   );
@@ -409,21 +535,23 @@ function wireMapEvents(svg) {
     if (p && p.__f) showTip(p.__f, e);
   });
   svg.addEventListener("pointermove", (e) => { if (tip.style.opacity === "1") moveTip(e); });
-  svg.addEventListener("pointerleave", hideTip);
+  // A finger leaves the map on every tap; keep the readout until the next tap or scroll.
+  svg.addEventListener("pointerleave", (e) => { if (e.pointerType !== "touch") hideTip(); });
   svg.addEventListener("click", (e) => {
     const p = e.target.closest?.(".region");
-    if (!p) return;
-    selected = selected === p.dataset.id ? null : p.dataset.id;
+    selected = !p || selected === p.dataset.id ? null : p.dataset.id;
     $$(".region", svg).forEach((n) => n.classList.toggle("sel", n.dataset.id === selected));
-    if (selected) highlightRow(selected);
+    if (selected) { showTip(p.__f, e); highlightRow(selected); }
+    else if (!p || e.pointerType === "touch") hideTip();
   });
 }
+addEventListener("scroll", () => hideTip(), { passive: true });
+addEventListener("pointerdown", (e) => { if (!e.target.closest?.("#map")) hideTip(); });
 
 // ---------------------------------------------------------------- legend
 function renderLegend() {
   const host = $("#legend");
   const { breaks, colors, fmtTick: fmt } = view;
-  const cvd = (hex) => (S.cvd === "none" ? hex : simulateCVD(hex, S.cvd));
   const kids = [];
   const title = el("div", { class: "legend-title" }, S.unit ? `图例 Legend · ${S.unit}` : "图例 Legend");
 
@@ -436,12 +564,12 @@ function renderLegend() {
     kids.push(el("div", {},
       title,
       el("div", { class: "lg-cont", style: `background:linear-gradient(90deg,${stops.join(",")})` }),
-      el("div", { class: "lg-cont-labels" }, el("span", {}, fmt(view.min)), el("span", {}, fmt(view.max)))
+      el("div", { class: "lg-cont-labels" }, legendEnds().map((v) => el("span", {}, fmt(v))))
     ));
   } else {
     const bins = el("div", { class: "lg-bins" });
     // Zero-width leading cell so the scale's lower bound is labelled too.
-    bins.append(el("div", { class: "lg-bin start" }, el("i", { style: "width:0;margin-right:2px" }), el("span", {}, fmt(breaks[0]))));
+    if (breaks[0] < breaks[1]) bins.append(el("div", { class: "lg-bin start" }, el("i", { style: "width:0;margin-right:2px" }), el("span", {}, fmt(breaks[0]))));
     for (let i = 0; i < colors.length; i++) {
       bins.append(el("div", { class: "lg-bin" + (i === 0 ? " first" : "") + (i === colors.length - 1 ? " last" : "") },
         el("i", { style: `background:${cvd(colors[i])};margin-right:2px` }),
@@ -450,11 +578,16 @@ function renderLegend() {
     }
     kids.push(el("div", {}, title, bins));
   }
-  const missing = geo.features.filter((f) => !Number.isFinite(view.join.values.get(f.id))).length;
-  if (missing) kids.push(el("div", { class: "lg-na" }, el("i", {}), `无数据 No data ${missing}`));
+  if (view.centerColor && !S.continuous) kids.push(el("div", { class: "lg-na" }, el("i", { style: `background:${cvd(view.centerColor)}` }), centerNote()));
+  const missing = missingCount();
+  if (missing) kids.push(el("div", { class: "lg-na" }, el("i", { class: S.kind === "diverging" ? "hatch" : "" }), `无数据 No data ${missing}`));
   if (view.note) kids.push(el("div", { class: "lg-na" }, view.note));
   host.replaceChildren(...kids);
 }
+
+const legendEnds = () => (S.kind === "diverging" ? [view.lo, view.center, view.hi] : [view.lo, view.hi]);
+const centerNote = () => `等于中心值 At center ${view.fmtTick(view.center)}`;
+const missingCount = () => geo.features.filter((f) => !Number.isFinite(view.join.values.get(f.id))).length;
 
 // ---------------------------------------------------------------- tiles
 function renderTiles() {
@@ -492,16 +625,30 @@ function renderTable() {
     return sortDir * (av - bv);
   });
   const th = (key, label, cls = "") =>
-    el("th", { class: cls, "aria-sort": sortKey === key ? (sortDir > 0 ? "ascending" : "descending") : "none",
-      onclick: () => { if (sortKey === key) sortDir *= -1; else { sortKey = key; sortDir = key === "name" ? 1 : -1; } renderTable(); } },
-      label + (sortKey === key ? (sortDir > 0 ? " ↑" : " ↓") : ""));
+    el("th", { class: cls, "aria-sort": sortKey === key ? (sortDir > 0 ? "ascending" : "descending") : "none" },
+      el("button", { type: "button", "data-sort": key,
+        onclick: () => {
+          if (sortKey === key) sortDir *= -1; else { sortKey = key; sortDir = key === "name" ? 1 : -1; }
+          renderTable();
+          $(`[data-sort="${key}"]`).focus({ preventScroll: true });
+        } },
+        label + (sortKey === key ? (sortDir > 0 ? " ↑" : " ↓") : "")));
+  const pick = (id) => { selected = id; renderMap(); };
+  // One tab stop for all rows: arrows move between them, Enter selects.
+  const onKey = (e) => {
+    const tr = e.target.closest("tbody tr");
+    if (!tr) return;
+    const next = { ArrowDown: tr.nextElementSibling, ArrowUp: tr.previousElementSibling }[e.key];
+    if (next) { e.preventDefault(); tr.tabIndex = -1; next.tabIndex = 0; next.focus(); }
+    else if (e.key === "Enter") pick(tr.dataset.id);
+  };
 
   const table = el("table", { class: "data" },
     el("thead", {}, el("tr", {}, el("th", { class: "num" }, "#"), th("name", "地区 Region"), th("value", "数值 Value", "num"))),
-    el("tbody", {}, rows.map((r, i) =>
-      el("tr", { "data-id": r.id, onclick: () => { selected = r.id; renderMap(); } },
+    el("tbody", { onkeydown: onKey }, rows.map((r, i) =>
+      el("tr", { "data-id": r.id, tabindex: i ? "-1" : "0", onclick: () => pick(r.id) },
         el("td", { class: "rank" }, String(i + 1)),
-        el("td", {}, el("i", { class: "chip", style: `background:${r.color || getCss("--nodata")}` }), (r.zh ? r.zh + " · " : "") + r.name),
+        el("td", {}, el("i", { class: "chip", style: `background:${cvd(r.color || getCss("--nodata"))}` }), (r.zh ? r.zh + " · " : "") + r.name),
         el("td", { class: "num" }, view.fmt(r.value))
       ))
     )
@@ -512,8 +659,15 @@ function renderTable() {
     kids.push(el("div", { class: "unmatched" },
       el("div", { style: "margin-bottom:5px" }, `⚠ ${un.length} 行未能匹配到地区（已跳过）/ rows not matched (skipped):`),
       ...[...new Set(un)].slice(0, 60).map((u) => el("code", {}, u)),
-      un.length > 60 ? el("span", {}, ` …等 ${un.length} 行 rows`) : null
+      un.length > 60 ? el("span", {}, ` …等 ${un.length} 行 rows`) : null,
+      view.join.ambiguous.length ? el("div", { style: "margin-top:5px" }, `其中 ${view.join.ambiguous.length} 行的名称对应不止一个地区，请写全名（县名加州名）或用代码 / fit more than one place: write the full name (county plus state) or a code`) : null
     ));
+  }
+  const bad = view.join.invalid;
+  if (bad.length) {
+    kids.push(el("div", { class: "unmatched" },
+      el("div", { style: "margin-bottom:5px" }, `⚠ ${bad.length} 行的数值无法识别（按无数据处理）/ values not readable (shown as no data):`),
+      ...bad.slice(0, 60).map((u) => el("code", {}, u))));
   }
   host.replaceChildren(...kids);
   $("#tableCount").textContent = `${rows.length} 行 rows` + (un.length ? ` · ${un.length} 未匹配 unmatched` : "");
@@ -523,32 +677,89 @@ function highlightRow(id) {
   const tr = $(`tr[data-id="${CSS.escape(id)}"]`);
   if (!tr) return;
   tv.open = true;
-  tr.scrollIntoView({ block: "center", behavior: "smooth" });
+  // Scroll inside the table only; the page stays on the map.
+  const box = tr.closest(".tw");
+  box.scrollTop = tr.offsetTop - (box.clientHeight - tr.offsetHeight) / 2;
   tr.animate([{ background: getCss("--grid") }, { background: "transparent" }], { duration: 1200 });
 }
 
 // ---------------------------------------------------------------- export
+/** The map with its title, legend and source, as one standalone SVG. */
 function serializeSVG() {
-  const src = $("#map");
-  const clone = src.cloneNode(true);
-  const mode = effMode();
-  const tokens = ["--surface-1", "--plane", "--text-primary", "--muted", "--grid", "--axis", "--nodata", "--ocean"];
-  const decl = tokens.map((t) => `${t}:${getCss(t)}`).join(";");
-  const css = `
-  :root{${decl}}
-  .region{stroke:var(--surface-1);stroke-width:.6px;stroke-linejoin:round}
-  .outline{fill:none;stroke:var(--axis);stroke-width:.7px}
-  .sphere{fill:var(--ocean);stroke:var(--axis);stroke-width:.7px}
-  text.lbl{font-family:${getComputedStyle(document.body).fontFamily.replace(/"/g, "'")};font-size:9px;font-weight:600;fill:var(--text-primary);paint-order:stroke;stroke:var(--surface-1);stroke-width:2.4px;text-anchor:middle}`;
-  clone.insertBefore(el("style", { html: css }), clone.firstChild);
-  const vb = src.getAttribute("viewBox").split(" ").map(Number);
-  const bg = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-  bg.setAttribute("x", vb[0]); bg.setAttribute("y", vb[1]);
-  bg.setAttribute("width", vb[2]); bg.setAttribute("height", vb[3]);
-  bg.setAttribute("fill", getCss("--surface-1"));
-  clone.insertBefore(bg, clone.children[1]);
-  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-  return { text: new XMLSerializer().serializeToString(clone), w: vb[2], h: vb[3], mode };
+  const [, , W, H] = MAPS[S.map].viewBox;
+  const X = 20, ink = getCss("--text-primary"), ink2 = getCss("--text-secondary"), muted = getCss("--muted"), surface = getCss("--surface-1"), axis = getCss("--axis");
+  const font = getComputedStyle(document.body).fontFamily.replace(/"/g, "'");
+  const ruler = document.createElement("canvas").getContext("2d");
+  const width = (t, px, weight = 400) => { ruler.font = `${weight} ${px}px ${font}`; return ruler.measureText(t).width; };
+  const root = el("svg", { width: W, role: "img" });
+  let y = 14;
+  const text = (t, x, ty, px, fill, { weight = 400, anchor = "start" } = {}) =>
+    root.append(el("text", { x: x.toFixed(1), y: ty.toFixed(1), "font-size": px, "font-weight": weight, fill, "text-anchor": anchor }, t));
+  // Wrap at spaces, or between any two Chinese characters.
+  const para = (t, px, fill, weight) => {
+    let line = "";
+    const flush = () => { if (line.trim()) { y += px * 1.35; text(line.trim(), X, y - px * 0.3, px, fill, { weight }); } line = ""; };
+    for (const w of t.match(/[\u2e80-\uffef]|[^\s\u2e80-\uffef]+\s*|\s+/gu) || []) {
+      if (line && width(line + w.trimEnd(), px, weight) > W - 2 * X) flush();
+      line += w;
+    }
+    flush();
+  };
+  para(S.title, 22, ink, 650);
+  para(S.subtitle, 13, ink2, 400);
+
+  const map = drawMap({ size: 9, paint: (c) => c });
+  root.setAttribute("aria-label", map.getAttribute("aria-label"));
+  root.append(el("g", { transform: `translate(0 ${(y + 4).toFixed(1)})` }, [...map.childNodes]));
+  y += H + 10;
+
+  if (view.values.length) {
+    const { breaks, colors, fmtTick } = view;
+    y += 14;
+    text(S.unit ? `图例 Legend · ${S.unit}` : "图例 Legend", X, y, 12, ink2);
+    y += 8;
+    let x = X;
+    if (S.continuous) {
+      const stops = Array.from({ length: 24 }, (_, i) => el("stop", { offset: i / 23, "stop-color": view.interp(i / 23) }));
+      const ends = legendEnds(), w = 300;
+      root.append(el("defs", {}, el("linearGradient", { id: "ramp" }, stops)), el("rect", { x, y, width: w, height: 12, rx: 3, fill: "url(#ramp)" }));
+      ends.forEach((v, i) => text(fmtTick(v), x + (w * i) / (ends.length - 1), y + 25, 11, muted, { anchor: i === 0 ? "start" : i === ends.length - 1 ? "end" : "middle" }));
+      x += w + 30;
+    } else {
+      const ticks = breaks.map(fmtTick);
+      const w = Math.min((W - 2 * X - 170) / colors.length, Math.max(46, ...ticks.map((t) => width(t, 11) + 10)));
+      colors.forEach((c, i) => root.append(el("rect", { x: x + i * w, y, width: w - 2, height: 12, rx: 2, fill: c })));
+      ticks.forEach((t, i) => {
+        if (i === 0 && breaks[0] === breaks[1]) return;
+        text(t, x + i * w - 1, y + 25, 11, muted, { anchor: i ? "middle" : "start" });
+      });
+      x += colors.length * w + 30;
+    }
+    const chip = (fill, t) => {
+      const w = 20 + width(t, 12) + 18;
+      if (x + w > W) { x = X; y += 34; }
+      root.append(el("rect", { x, y, width: 14, height: 12, rx: 3, fill, stroke: axis, "stroke-width": 0.6 }));
+      text(t, x + 20, y + 10.5, 12, muted);
+      x += w;
+    };
+    if (view.centerColor && !S.continuous) chip(view.centerColor, centerNote());
+    const missing = missingCount();
+    if (missing) chip(S.kind === "diverging" ? "url(#nodata)" : getCss("--nodata"), `无数据 No data ${missing}`);
+    y += 32;
+  }
+  if (S.source.trim()) { y += 4; para("来源 Source: " + S.source, 11.5, muted, 400); }
+  const h = Math.ceil(y + 14);
+  root.setAttribute("height", h);
+  root.setAttribute("viewBox", `0 0 ${W} ${h}`);
+  // Plain values, no CSS variables: Illustrator and Inkscape ignore those.
+  const style = document.createElementNS("http://www.w3.org/2000/svg", "style");
+  style.textContent = `text{font-family:${font}}
+  .region{stroke:${surface};stroke-width:.6px;stroke-linejoin:round}
+  .outline{fill:none;stroke:${axis};stroke-width:.7px}
+  .sphere{fill:${getCss("--ocean")};stroke:${axis};stroke-width:.7px}
+  text.lbl{font-weight:600;fill:${ink};paint-order:stroke;stroke:${surface};stroke-width:2.4px;text-anchor:middle}`;
+  root.prepend(style, el("rect", { width: W, height: h, fill: surface }));
+  return { text: new XMLSerializer().serializeToString(root), w: W, h };
 }
 function download(blob, name) {
   const a = el("a", { href: URL.createObjectURL(blob), download: name });
@@ -558,10 +769,12 @@ function download(blob, name) {
 const slug = () => (S.title || "datamap").replace(/[\\/:*?"<>|]/g, "").trim().slice(0, 60) || "datamap";
 
 function exportSVG() {
+  if (!view) return;
   const { text } = serializeSVG();
   download(new Blob([text], { type: "image/svg+xml;charset=utf-8" }), slug() + ".svg");
 }
 function exportPNG(scale = 2) {
+  if (!view) return;
   const { text, w, h } = serializeSVG();
   const img = new Image();
   img.onload = () => {
@@ -577,10 +790,11 @@ function exportPNG(scale = 2) {
   img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text);
 }
 function exportCSV() {
+  if (!view) return;
   const rows = [...view.join.values.entries()].map(([id, v]) => {
     const r = geo.index.byId.get(id);
     return [id, r ? r.name : id, r ? r.zh : "", Number.isFinite(v) ? v : ""];
-  }).sort((a, b) => (b[3] || -Infinity) - (a[3] || -Infinity));
+  }).sort((a, b) => (a[3] === "") - (b[3] === "") || b[3] - a[3]);
   const esc = (s) => (/[",\n]/.test(String(s)) ? `"${String(s).replace(/"/g, '""')}"` : String(s));
   const csv = "﻿" + ["id,name,name_zh,value", ...rows.map((r) => r.map(esc).join(","))].join("\n");
   download(new Blob([csv], { type: "text/csv;charset=utf-8" }), slug() + ".csv");
@@ -597,36 +811,28 @@ function setStatus(msg, cls = "") {
 function buildPanel() {
   const p = $("#panel");
   const opt = (v, l, sel) => el("option", { value: v, selected: sel === v }, l);
-  const field = (label, ...kids) => el("div", { class: "field" }, label ? el("label", {}, label) : null, ...kids);
+  // Tie each label to its control; button groups get the label as their name.
+  const field = (label, ctl) => {
+    const native = /^(select|input|textarea)$/i.test(ctl.tagName);
+    if (!native) { ctl.setAttribute("role", "group"); ctl.setAttribute("aria-label", label); }
+    return el("div", { class: "field" }, el("label", native ? { for: ctl.id } : {}, label), ctl);
+  };
   const group = (title, ...kids) => el("section", { class: "group" }, el("h2", {}, title), ...kids);
 
   // --- map ---
-  const mapSel = el("select", { id: "mapSel", onchange: async (e) => { S.map = e.target.value; selected = null; await ensureGeo(); S._autoCols = true; refresh(); } },
+  const mapSel = el("select", { id: "mapSel", onchange: (e) => pickMap(e.target.value) },
     ...Object.entries(MAPS).map(([k, m]) => opt(k, m.label, S.map)));
-  const projSel = el("select", { onchange: (e) => { S.projection = e.target.value; refresh(); } },
+  const projSel = el("select", { id: "projSel", onchange: (e) => { S.projection = e.target.value; refresh(); } },
     ...Object.entries(PROJECTIONS).map(([k, m]) => opt(k, m.label, S.projection)));
   const antCheck = el("label", { class: "check" },
-    el("input", { type: "checkbox", checked: S.hideAntarctica, onchange: (e) => { S.hideAntarctica = e.target.checked; refresh(); } }),
+    el("input", { type: "checkbox", id: "antCheck", checked: S.hideAntarctica, onchange: (e) => { S.hideAntarctica = e.target.checked; refresh(); } }),
     "隐藏南极洲 Hide Antarctica");
   const worldOnly = el("div", { id: "worldOnly" }, field("投影 Projection", projSel), antCheck);
 
   // --- data ---
   const sampleSel = el("select", {
     id: "sampleSel",
-    onchange: (e) => {
-      const s = SAMPLES[e.target.value];
-      if (!s) return;
-      S.sample = e.target.value;
-      S.map = s.map; S.raw = s.csv; S.title = s.title; S.subtitle = s.subtitle || ""; S.source = s.source || "";
-      S.unit = s.unit || ""; S.fmtStyle = s.fmtStyle || "auto"; S.method = s.method || "quantile";
-      S.kind = s.kind || "sequential"; S.hue = s.hue || "blue"; S._autoCols = true;
-      S.center = s.center ?? 0; S.decimals = s.decimals ?? ""; S.continuous = false;
-      autoNote = ""; selected = null;
-      mapSel.value = S.map;
-      $("#raw").value = S.raw;
-      syncInputs();
-      ensureGeo().then(() => refresh());
-    },
+    onchange: (e) => pickSample(e.target.value),
   }, opt("", "— 选择示例 Sample —", ""), ...Object.entries(SAMPLES).map(([k, s]) => opt(k, s.label, S.sample)));
 
   const raw = el("textarea", {
@@ -638,8 +844,12 @@ function buildPanel() {
   const fileBtn = el("input", { type: "file", id: "file", accept: ".csv,.tsv,.txt", style: "display:none",
     onchange: async (e) => {
       const f = e.target.files[0]; if (!f) return;
-      S.raw = await f.text(); $("#raw").value = S.raw;
-      if (!S.title) { S.title = f.name.replace(/\.[^.]+$/, ""); syncInputs(); }
+      S.raw = decodeText(await f.arrayBuffer());
+      $("#raw").value = S.raw;
+      e.target.value = ""; // the same file can be picked again
+      if (S.sample && S.raw !== SAMPLES[S.sample].csv) dropSampleLabels();
+      if (!S.sample && (!S.title || S.title === S.fileTitle)) S.title = S.fileTitle = f.name.replace(/\.[^.]+$/, "");
+      syncInputs();
       onDataChanged();
     } });
 
@@ -654,10 +864,8 @@ function buildPanel() {
 
   const hueRow = (which) => el("div", { class: "swatches", "data-hue": which },
     ...Object.entries(HUES).map(([k]) => {
-      const strip = buildRamp({ kind: "sequential", hue: k, n: 4, mode: effMode() });
-      return el("button", { class: "swatch", type: "button", title: HUES[k].label, "aria-pressed": String(S[which] === k),
-        onclick: () => { S[which] = k; refresh(); },
-        html: strip.map((c) => `<i style="width:25%;background:${c}"></i>`).join("") });
+      return el("button", { class: "swatch", type: "button", "data-hue-key": k, title: HUES[k].label, "aria-label": HUES[k].label,
+        onclick: () => { S[which] = k; refresh(); } });
     }));
 
   const methodSel = el("select", { id: "methodSel", onchange: (e) => { S.method = e.target.value; refresh(); } });
@@ -667,21 +875,21 @@ function buildPanel() {
     el("input", { type: "checkbox", id: "contCheck", checked: S.continuous, onchange: (e) => { S.continuous = e.target.checked; syncInputs(); refresh(); } }),
     "连续色阶 Continuous");
   const revCheck = el("label", { class: "check" },
-    el("input", { type: "checkbox", checked: S.reverse, onchange: (e) => { S.reverse = e.target.checked; refresh(); } }),
+    el("input", { type: "checkbox", id: "revCheck", checked: S.reverse, onchange: (e) => { S.reverse = e.target.checked; refresh(); } }),
     "反转 Reverse");
   const centerInput = el("input", { type: "number", id: "centerInput", value: S.center, step: "any",
     oninput: debounce((e) => { S.center = e.target.value; refresh(); }, 300) });
 
   // --- display ---
-  const fmtSel = el("select", { onchange: (e) => { S.fmtStyle = e.target.value; refresh(); } },
+  const fmtSel = el("select", { id: "fmtSel", onchange: (e) => { S.fmtStyle = e.target.value; refresh(); } },
     ...[["auto", "自动 Auto"], ["number", "整数 Number"], ["compact", "紧凑 Compact 1.2M"], ["percent", "百分比 Percent %"], ["currency", "货币 Currency $"]].map(([v, l]) => opt(v, l, S.fmtStyle)));
-  const decInput = el("input", { type: "number", min: "0", max: "6", placeholder: "自动 Auto", value: S.decimals,
+  const decInput = el("input", { id: "decInput", type: "number", min: "0", max: "6", placeholder: "自动 Auto", value: S.decimals,
     oninput: debounce((e) => { S.decimals = e.target.value; refresh(); }, 250) });
-  const unitInput = el("input", { type: "text", placeholder: "如 亿美元 / people", value: S.unit,
+  const unitInput = el("input", { id: "unitInput", type: "text", placeholder: "如 亿美元 / people", value: S.unit,
     oninput: debounce((e) => { S.unit = e.target.value; refresh(); }, 250) });
-  const labelSel = el("select", { onchange: (e) => { S.labels = e.target.value; refresh(); } },
+  const labelSel = el("select", { id: "labelSel", onchange: (e) => { S.labels = e.target.value; refresh(); } },
     ...[["none", "不显示 None"], ["auto", "地区名 Region"], ["value", "数值 Value"]].map(([v, l]) => opt(v, l, S.labels)));
-  const cvdSel = el("select", { onchange: (e) => { S.cvd = e.target.value; refresh(); } },
+  const cvdSel = el("select", { id: "cvdSel", onchange: (e) => { S.cvd = e.target.value; refresh(); } },
     ...[["none", "正常视觉 Normal"], ["protanopia", "红色盲 Protanopia"], ["deuteranopia", "绿色盲 Deuteranopia"], ["tritanopia", "蓝色盲 Tritanopia"]].map(([v, l]) => opt(v, l, S.cvd)));
   const themeSeg = el("div", { class: "seg" },
     ...[["auto", "跟随系统 System"], ["light", "浅色 Light"], ["dark", "深色 Dark"]].map(([k, l]) =>
@@ -698,7 +906,7 @@ function buildPanel() {
       field("粘贴数据 Paste", raw),
       el("div", { class: "btn-row" },
         el("button", { class: "btn", type: "button", onclick: () => $("#file").click() }, "上传文件 Upload"),
-        el("button", { class: "btn ghost", type: "button", onclick: () => { S.raw = ""; $("#raw").value = ""; autoNote = ""; refresh(); } }, "清空 Clear"),
+        el("button", { class: "btn ghost", type: "button", onclick: clearData }, "清空 Clear"),
         fileBtn),
       el("div", { class: "row", style: "margin-top:10px" },
         field("地区列 Region", keySel),
@@ -711,7 +919,7 @@ function buildPanel() {
       field("主色 Hue", hueRow("hue")),
       el("div", { id: "hue2Field" }, field("对侧色 Second hue", hueRow("hue2")), field("中心值 Center", centerInput)),
       field("分级方式 Method", methodSel),
-      el("div", { id: "binsField" }, field(null, el("label", {}, "级数 Classes: ", el("b", { id: "binsOut" }, String(S.bins))), binsInput)),
+      el("div", { id: "binsField" }, el("div", { class: "field" }, el("label", { for: "binsInput" }, "级数 Classes: ", el("b", { id: "binsOut" }, String(S.bins))), binsInput)),
       contCheck, revCheck),
 
     group("显示 Display",
@@ -724,6 +932,22 @@ function buildPanel() {
   syncInputs();
 }
 
+function clearData() {
+  for (const f of LABEL_FIELDS) S[f] = DEFAULTS[f];
+  S.raw = ""; S.sample = ""; S.fileTitle = ""; autoNote = ""; selected = null;
+  $("#raw").value = "";
+  refresh();
+}
+
+// Controls that simply mirror one setting.
+const MIRROR = { mapSel: "map", sampleSel: "sample", projSel: "projection", fmtSel: "fmtStyle", decInput: "decimals", unitInput: "unit", centerInput: "center", labelSel: "labels", cvdSel: "cvd", chartTitle: "title", chartSub: "subtitle", sourceInput: "source" };
+const MIRROR_CHECK = { contCheck: "continuous", revCheck: "reverse", antCheck: "hideAntarctica" };
+
+/** Title, subtitle and source wrap instead of running off a phone screen. */
+function fitText() {
+  for (const n of $$("textarea.line")) { n.style.height = "auto"; n.style.height = n.scrollHeight + 2 + "px"; }
+}
+
 function syncInputs() {
   const p = $("#panel");
   if (!p) return;
@@ -733,8 +957,17 @@ function syncInputs() {
   $("#keyHint").textContent = MAPS[S.map].keyHint;
   $$("[data-k]", p).forEach((b) => b.setAttribute("aria-pressed", String(S.kind === b.dataset.k)));
   $$("[data-t]", p).forEach((b) => b.setAttribute("aria-pressed", String(S.theme === b.dataset.t)));
-  $$('.swatches[data-hue="hue"] .swatch', p).forEach((b, i) => b.setAttribute("aria-pressed", String(Object.keys(HUES)[i] === S.hue)));
-  $$('.swatches[data-hue="hue2"] .swatch', p).forEach((b, i) => b.setAttribute("aria-pressed", String(Object.keys(HUES)[i] === S.hue2)));
+  const mode = effMode();
+  for (const b of $$(".swatch", p)) {
+    const which = b.parentElement.dataset.hue, k = b.dataset.hueKey;
+    b.setAttribute("aria-pressed", String(S[which] === k));
+    // Both ends of a diverging scale in one color would hide the sign.
+    b.disabled = S.kind === "diverging" && S[which === "hue" ? "hue2" : "hue"] === k;
+    if (b.dataset.mode !== mode) {
+      b.dataset.mode = mode;
+      b.replaceChildren(...buildRamp({ kind: "sequential", hue: k, n: 4, mode }).map((c) => el("i", { style: `width:25%;background:${c}` })));
+    }
+  }
 
   const ms = $("#methodSel");
   const allowed = S.kind === "diverging"
@@ -743,10 +976,10 @@ function syncInputs() {
   ms.replaceChildren(...allowed.map((k) => el("option", { value: k, selected: S.method === k }, METHODS[k])));
   if (!allowed.includes(S.method)) { S.method = allowed[0]; ms.value = S.method; }
 
-  $("#chartTitle").value = S.title;
-  $("#chartSub").value = S.subtitle;
-  $("#sourceInput").value = S.source;
-  $("#contCheck").checked = S.continuous;
+  // Leave the box being typed in alone.
+  for (const [id, f] of Object.entries(MIRROR)) { const n = $("#" + id); if (n !== document.activeElement || n.tagName === "SELECT") n.value = S[f]; }
+  for (const [id, f] of Object.entries(MIRROR_CHECK)) $("#" + id).checked = S[f];
+  fitText();
   $("#binsInput").value = S.bins;
   $("#binsOut").textContent = S.bins;
 }
@@ -766,7 +999,8 @@ function applyTheme() {
 
 // ---------------------------------------------------------------- refresh
 function refresh() {
-  if (!geo) return;
+  // While another basemap loads, settings change but the old map is not redrawn with them.
+  if (geo?.key !== S.map) { syncInputs(); return; }
   compute();
   syncColumnPickers();
   renderMap();
@@ -776,20 +1010,22 @@ function refresh() {
   reportStatus();
   syncInputs();
   save();
+  lastGood = { ...S };
 }
 
 function reportStatus() {
-  const { matched, unmatched, duplicates } = view.join;
+  const { matched, unmatched, duplicates, invalid, blank } = view.join;
   const total = geo.features.length;
   const kids = [];
   if (autoNote) kids.push(el("div", { class: "ok" }, "↔ " + autoNote));
   if (!view.parsed.rows.length) kids.push(el("div", { class: "" }, "等待数据… Waiting for data…"));
   else {
-    kids.push(el("div", { class: "ok" }, `✓ 已匹配 Matched ${matched.length} 行 rows → ${view.join.values.size} 个地区 regions（共 of ${total}）`));
-    if (unmatched.length) {
-      kids.push(el("div", { class: "warn", onclick: () => { $("#tableView").open = true; $("#tableView").scrollIntoView({ behavior: "smooth" }); } },
-        `⚠ ${unmatched.length} 行未匹配 rows unmatched — 点击查看 click to view`));
-    }
+    const warn = (text) => el("button", { class: "warn", type: "button",
+      onclick: () => { $("#tableView").open = true; $("#tableHost .unmatched").scrollIntoView({ behavior: "smooth", block: "center" }); } }, text);
+    kids.push(el("div", { class: matched.length ? "ok" : "" }, `${matched.length ? "✓ " : ""}已匹配 Matched ${matched.length} 行 rows → ${view.values.length} 个地区 regions（共 of ${total}）`));
+    if (unmatched.length) kids.push(warn(`⚠ ${unmatched.length} 行未匹配 rows unmatched — 点击查看 click to view`));
+    if (invalid.length) kids.push(warn(`⚠ ${invalid.length} 行数值无法识别 values not readable — 点击查看 click to view`));
+    if (blank) kids.push(el("div", {}, `${blank} 行没有数值 rows without a value`));
     if (duplicates.length) kids.push(el("div", { class: "warn" }, `⚠ ${duplicates.length} 个重复地区，取最后一次出现的值 / duplicate regions, last value kept`));
   }
   $("#status").replaceChildren(...kids);
@@ -806,27 +1042,26 @@ async function boot() {
   applyTheme();
   buildPanel();
 
-  $("#chartTitle").addEventListener("input", (e) => { S.title = e.target.value; save(); });
-  $("#chartSub").addEventListener("input", (e) => { S.subtitle = e.target.value; save(); });
-  $("#sourceInput").addEventListener("input", (e) => { S.source = e.target.value; save(); });
+  for (const [id, f] of [["chartTitle", "title"], ["chartSub", "subtitle"], ["sourceInput", "source"]]) {
+    const n = $("#" + id);
+    n.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); n.blur(); } });
+    n.addEventListener("input", () => {
+      if (/[\r\n]/.test(n.value)) n.value = n.value.replace(/\s*[\r\n]+\s*/g, " ");
+      S[f] = n.value;
+      fitText();
+      if (geo?.key === S.map) { lastGood = { ...S }; save(); }
+    });
+  }
+  addEventListener("resize", debounce(() => {
+    fitText();
+    if (view && geo?.key === S.map && Math.abs(labelSize() - drawnLabelSize) > 0.5) renderMap();
+  }, 150));
   $("#btnPNG").addEventListener("click", () => exportPNG(2));
   $("#btnSVG").addEventListener("click", exportSVG);
   $("#btnCSV").addEventListener("click", exportCSV);
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (S.theme === "auto") refresh(); });
 
-  if (!S.raw && SAMPLES[S.sample]) {
-    const s = SAMPLES[S.sample];
-    S.map = s.map; S.raw = s.csv; S.title = s.title; S.subtitle = s.subtitle || "";
-    S.source = s.source || ""; S.unit = s.unit || ""; S.fmtStyle = s.fmtStyle || "auto";
-    S.method = s.method || "quantile"; S.kind = s.kind || "sequential"; S.hue = s.hue || "blue";
-    S.center = s.center ?? 0; S.decimals = s.decimals ?? "";
-    $("#raw").value = S.raw;
-    $("#mapSel").value = S.map;
-    // Only the freshly-loaded sample needs column guessing; a restored session
-    // already carries the user's own choice.
-    S._autoCols = true;
-  }
-  await ensureGeo();
-  refresh();
+  const start = () => showMap({ undo: () => {}, retry: start });
+  await start();
 }
 boot();

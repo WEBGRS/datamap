@@ -21,7 +21,6 @@ function jenksBreaks(values, k) {
     v = s;
   }
   const n = v.length;
-  if (n <= k) return [...new Set(v)];
   const mat1 = Array.from({ length: n + 1 }, () => new Array(k + 1).fill(0));
   const mat2 = Array.from({ length: n + 1 }, () => new Array(k + 1).fill(Infinity));
   for (let j = 1; j <= k; j++) { mat1[1][j] = 1; mat2[1][j] = 0; }
@@ -55,7 +54,8 @@ export function computeBreaks(values, { method = "quantile", n = 5, center = 0 }
   const vals = values.filter((v) => Number.isFinite(v)).sort(asc);
   if (!vals.length) return { breaks: [], min: NaN, max: NaN, note: "" };
   const min = vals[0], max = vals[vals.length - 1];
-  if (min === max) return { breaks: [min, max], min, max, note: "所有值相同 / all values equal" };
+  const symmetric = method === "diverging" || method === "divergingEqual";
+  if (min === max && (!symmetric || min === center)) return { breaks: [min, max], min, max, note: "所有值相同 / all values equal" };
 
   if (method === "equal") {
     return { breaks: Array.from({ length: n + 1 }, (_, i) => min + ((max - min) * i) / n), min, max, note: "" };
@@ -69,6 +69,9 @@ export function computeBreaks(values, { method = "quantile", n = 5, center = 0 }
     return { breaks: uniq, min, max, note: uniq.length - 1 < n ? `重复值过多，合并为 ${uniq.length - 1} 级 / Too many ties, merged into ${uniq.length - 1} classes` : "" };
   }
   if (method === "jenks") {
+    // Few distinct values: one class each. The first class is the single point v[0].
+    const distinct = [...new Set(vals)];
+    if (distinct.length <= n) return { breaks: [min, ...distinct], min, max, note: "" };
     const b = jenksBreaks(vals, n);
     const uniq = b.filter((x, i) => i === 0 || x > b[i - 1]);
     return { breaks: uniq, min, max, note: uniq.length - 1 < n ? `合并为 ${uniq.length - 1} 级 / Merged into ${uniq.length - 1} classes` : "" };
@@ -76,6 +79,7 @@ export function computeBreaks(values, { method = "quantile", n = 5, center = 0 }
   if (method === "log") {
     const pos = vals.filter((v) => v > 0);
     if (!pos.length) return computeBreaks(values, { method: "equal", n });
+    if (min <= 0 && pos[0] === max) return { breaks: [min, 0, max], min, max, note: "" };
     const lo = Math.log10(pos[0]), hi = Math.log10(pos[pos.length - 1]);
     const b = Array.from({ length: n + 1 }, (_, i) => Math.pow(10, lo + ((hi - lo) * i) / n));
     b[0] = Math.min(min, b[0]); b[n] = max;
@@ -91,12 +95,15 @@ export function computeBreaks(values, { method = "quantile", n = 5, center = 0 }
   if (method === "diverging") {
     // Symmetric around `center`, but the arm thresholds come from quantiles of the
     // absolute deviation — so the classes stay balanced when the data is skewed.
-    const dev = vals.map((v) => Math.abs(v - center)).sort(asc);
+    // Values exactly on the center are neutral and take no part in the thresholds.
+    const dev = vals.map((v) => Math.abs(v - center)).filter((d) => d > 0).sort(asc);
     const odd = n % 2 === 1;
     const k = odd ? (n + 1) / 2 : n / 2; // thresholds per arm
     const th = [];
     for (let i = 1; i <= k; i++) th.push(i === k ? dev[dev.length - 1] : quantileSorted(dev, i / k));
-    const uniqTh = th.filter((x, i) => i === 0 || x > th[i - 1]);
+    let uniqTh = th.filter((x, i) => i === 0 || x > th[i - 1]);
+    // One distance only (-5 and 5): keep a neutral band so the two sides differ.
+    if (odd && uniqTh.length === 1) uniqTh = [uniqTh[0] / 2, uniqTh[0]];
     const b = [
       ...uniqTh.slice().reverse().map((t) => center - t),
       ...(odd ? [] : [center]),
@@ -108,10 +115,18 @@ export function computeBreaks(values, { method = "quantile", n = 5, center = 0 }
   return computeBreaks(values, { method: "quantile", n });
 }
 
-/** Index of the class a value falls in, or -1. */
-export function classify(value, breaks) {
+/**
+ * Index of the class a value falls in, or -1. Classes include their upper edge;
+ * with a `center`, values below it include the lower edge instead, so -t and +t
+ * always land in mirrored classes.
+ */
+export function classify(value, breaks, center = null) {
   if (!Number.isFinite(value) || breaks.length < 2) return -1;
-  for (let i = 1; i < breaks.length; i++) if (value <= breaks[i] || i === breaks.length - 1) return i - 1;
+  if (center != null && value < center) {
+    for (let i = breaks.length - 2; i > 0; i--) if (value >= breaks[i]) return i;
+    return 0;
+  }
+  for (let i = 1; i < breaks.length; i++) if (value <= breaks[i]) return i - 1;
   return breaks.length - 2;
 }
 
@@ -132,7 +147,7 @@ export function makeFormatter({ style = "auto", decimals = null, unit = "", valu
   } else if (style === "percent") {
     opts = { style: "percent", maximumFractionDigits: decimals != null ? decimals : 1 };
   } else if (style === "currency") {
-    opts = { style: "currency", currency: "USD", maximumFractionDigits: decimals != null ? decimals : 0 };
+    opts = { style: "currency", currency: "USD", minimumFractionDigits: 0, maximumFractionDigits: decimals != null ? decimals : 0 };
     if (peak >= 1e5) notation = "compact";
   } else {
     opts = { maximumFractionDigits: decimals != null ? decimals : 0 };

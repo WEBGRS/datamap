@@ -23,8 +23,8 @@
   <main class="stage">
     <div class="stage-head">
       <div class="titles">
-        <input id="chartTitle" placeholder="图表标题 Chart title" aria-label="Chart title">
-        <input id="chartSub" placeholder="副标题 / 说明 Subtitle" aria-label="Subtitle">
+        <textarea class="line" id="chartTitle" rows="1" spellcheck="false" placeholder="图表标题 Chart title" aria-label="Chart title"></textarea>
+        <textarea class="line" id="chartSub" rows="1" spellcheck="false" placeholder="副标题 / 说明 Subtitle" aria-label="Subtitle"></textarea>
       </div>
       <div class="toolbar">
         <button class="btn" id="btnPNG" type="button">PNG</button>
@@ -40,7 +40,7 @@
     <div class="legend" id="legend"></div>
 
     <div class="foot">
-      <input id="sourceInput" placeholder="数据来源 Source（可选）" aria-label="Source">
+      <textarea class="line" id="sourceInput" rows="1" spellcheck="false" placeholder="数据来源 Source（可选）" aria-label="Source"></textarea>
     </div>
 
     <details class="tableview" id="tableView">

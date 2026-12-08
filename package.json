@@ -12,6 +12,7 @@
     "unit": "node build/unit.mjs",
     "test": "node build/smoke.mjs",
     "regress": "node build/regress.mjs",
+    "ui": "node build/ui.mjs",
     "overflow": "node build/overflow.mjs",
     "docshots": "node build/docshots.mjs",
     "rebuild": "npm run fetch && npm run data && npm run check"

@@ -10,6 +10,7 @@ const mod = (f) => import(pathToFileURL(path.join(ROOT, "src", f)).href);
 const json = (f) => JSON.parse(fs.readFileSync(path.join(ROOT, "data", f), "utf8"));
 const { parseTable, guessColumns, toNumber } = await mod("parse.js");
 const { buildIndex, resolve, joinRows } = await mod("match.js");
+const { computeBreaks, classify } = await mod("scales.js");
 
 let fails = 0;
 const same = (name, got, want) => {
@@ -123,6 +124,18 @@ const cols = (t) => { const g = guessColumns(parseTable(t)); return [g.keyIndex,
 same("#17 county_fips", cols("county,county_fips,unemployment\nDane,55025,2.1\nCook,17031,4.5\nKing,53033,3.9"), [1, 2]);
 same("#17 rank column", cols("Rank,State,Cats\n1,California,50\n2,Texas,40\n3,Ohio,30"), [1, 2]);
 same("#17 Country,Year,Value", cols("Country,Year,Value\nChina,2020,5\nFrance,2021,6"), [0, 2]);
+
+// --- #21 center values are neutral, #23 few values
+const classes = (values, opts) => { const b = computeBreaks(values, opts).breaks; return { n: b.length - 1, at: values.map((v) => classify(v, b, opts.method.startsWith("div") ? opts.center : null)) }; };
+same("#21 zeros land in the middle class", (({ n, at }) => at.slice(0, 5).every((i) => i === (n - 1) / 2))(classes([0, 0, 0, 0, 0, -5, 3, 8], { method: "diverging", n: 5, center: 0 })), true);
+same("#21 no zero-width classes", (({ breaks }) => breaks.every((x, i) => !i || x > breaks[i - 1]))(computeBreaks([0, 0, 0, 0, 0, -5, 3, 8], { method: "diverging", n: 6, center: 0 })), true);
+same("#21 -5 and 5 sit on opposite sides", classes([-5, 5], { method: "diverging", n: 5, center: 0 }).at, [0, 2]);
+same("#21 equal values keep their side of the center", classes([5, 5], { method: "diverging", n: 5, center: 0 }).at, [2, 2]);
+same("#23 Jenks: 2 values", classes([1, 100], { method: "jenks", n: 5 }), { n: 2, at: [0, 1] });
+same("#23 Jenks: 3 values", classes([1, 50, 100], { method: "jenks", n: 5 }), { n: 3, at: [0, 1, 2] });
+same("#23 Jenks: 5 values", classes([1, 2, 50, 90, 100], { method: "jenks", n: 5 }).at, [0, 1, 2, 3, 4]);
+same("#23 single value is one class", classes([5], { method: "jenks", n: 5 }), { n: 1, at: [0] });
+same("log: one positive value is apart from the rest", classes([-5, 0, 3], { method: "log", n: 5 }).at, [0, 0, 1]);
 
 console.log(fails ? `\n${fails} FAILING` : "\nall unit checks pass");
 process.exit(fails ? 1 : 0);

@@ -206,3 +206,22 @@ export function guessColumns({ columns, rows }) {
   if (valueIndex < 0) valueIndex = columns.length > 1 ? (keyIndex === 0 ? 1 : 0) : 0;
   return { keyIndex, valueIndex };
 }
+
+/** Decode an uploaded file: UTF-8, UTF-16 (Excel "Unicode text"), Chinese or Western Excel CSV. */
+export function decodeText(buffer) {
+  const b = new Uint8Array(buffer);
+  if (b[0] === 0xff && b[1] === 0xfe) return new TextDecoder("utf-16le").decode(b);
+  if (b[0] === 0xfe && b[1] === 0xff) return new TextDecoder("utf-16be").decode(b);
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(b); } catch {}
+  // Chinese characters are pairs of high bytes; Western accents stand alone between letters.
+  let runs = 0, single = 0;
+  for (let i = 0; i < b.length; i++) {
+    if (b[i] < 0x80) continue;
+    let len = 1;
+    while (b[i + len] >= 0x80) len++;
+    runs++;
+    if (len === 1) single++;
+    i += len;
+  }
+  return new TextDecoder(single * 2 > runs ? "windows-1252" : "gb18030").decode(b);
+}

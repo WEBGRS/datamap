@@ -5,17 +5,18 @@
   --plane: #f9f9f7;
   --text-primary: #0b0b0b;
   --text-secondary: #52514e;
-  --muted: #898781;
+  --muted: #6b6963;
   --grid: #e1e0d9;
   --axis: #c3c2b7;
   --border: rgba(11, 11, 11, 0.10);
   --border-strong: rgba(11, 11, 11, 0.18);
   --accent: #2a78d6;
+  --pressed: #256abf;
   --nodata: #ebeae5;
   --ocean: #f3f2ee;
   --critical: #d03b3b;
   --warning: #fab219;
-  --good: #0ca30c;
+  --good: #0a7d0a;
   --shadow: 0 1px 2px rgba(11, 11, 11, .05), 0 8px 24px rgba(11, 11, 11, .06);
   --r: 10px;
   --font: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
@@ -33,6 +34,8 @@
     --border: rgba(255, 255, 255, 0.10);
     --border-strong: rgba(255, 255, 255, 0.20);
     --accent: #3987e5;
+    --good: #0ca30c;
+    --critical: #ef6a6a;
     --nodata: #262624;
     --ocean: #232322;
     --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .35);
@@ -50,6 +53,8 @@
   --border: rgba(255, 255, 255, 0.10);
   --border-strong: rgba(255, 255, 255, 0.20);
   --accent: #3987e5;
+  --good: #0ca30c;
+  --critical: #ef6a6a;
   --nodata: #262624;
   --ocean: #232322;
   --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 8px 24px rgba(0, 0, 0, .35);
@@ -109,7 +114,7 @@ select, input[type="text"], input[type="number"], textarea {
 select:focus-visible, input:focus-visible, textarea:focus-visible, button:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
-textarea { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; resize: vertical; min-height: 130px; line-height: 1.45; }
+textarea:not(.line) { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; resize: vertical; min-height: 130px; line-height: 1.45; }
 
 .btn {
   padding: 7px 12px; border-radius: 8px; cursor: pointer;
@@ -128,7 +133,7 @@ textarea { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font
   border-right: 1px solid var(--border-strong); font-size: 12px; color: var(--text-secondary);
 }
 .seg button:last-child { border-right: 0; }
-.seg button[aria-pressed="true"] { background: var(--accent); color: #fff; font-weight: 600; }
+.seg button[aria-pressed="true"] { background: var(--pressed); color: #fff; font-weight: 600; }
 
 .swatches { display: flex; gap: 6px; flex-wrap: wrap; }
 .swatch {
@@ -136,6 +141,7 @@ textarea { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font
   border: 1px solid var(--border); position: relative; overflow: hidden;
 }
 .swatch[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
+.swatch:disabled { opacity: .25; cursor: not-allowed; }
 .swatch i { display: block; height: 100%; float: left; }
 
 .check { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-secondary); margin: 7px 0; cursor: pointer; }
@@ -147,14 +153,17 @@ textarea { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font
 .status .ok { color: var(--good); }
 .status .warn { color: var(--critical); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
 
+.status button.warn { font: inherit; text-align: left; padding: 0; border: 0; background: none; }
+
 /* ---------- stage ---------- */
 .stage-head { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
 .titles { flex: 1; min-width: 240px; }
-.titles input {
+textarea.line { display: block; resize: none; overflow: hidden; min-height: 0; }
+.titles textarea {
   border: 1px solid transparent; background: transparent; padding: 2px 6px; margin-left: -6px;
   border-radius: 6px; width: 100%;
 }
-.titles input:hover { border-color: var(--border); }
+.titles textarea:hover { border-color: var(--border); }
 #chartTitle { font-size: 22px; font-weight: 650; letter-spacing: -0.015em; }
 #chartSub { font-size: 13px; color: var(--text-secondary); }
 
@@ -167,6 +176,8 @@ textarea { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font
   position: relative;
 }
 #mapWrap { min-height: 260px; }
+/* The reserved height is for the loading state only. */
+#mapWrap:has(> svg#map) { min-height: 0; }
 svg#map { display: block; width: 100%; height: auto; }
 svg#map .region { stroke: var(--surface-1); stroke-width: 0.6px; stroke-linejoin: round; cursor: default; transition: fill 140ms ease; }
 svg#map .region.hit:hover { stroke: var(--text-primary); stroke-width: 1.4px; }
@@ -204,6 +215,15 @@ svg#map text.lbl {
   .loading-bar i.indeterminate { animation: none; }
 }
 
+.map-error {
+  min-height: 240px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  text-align: center; font-size: 13px; overflow-wrap: anywhere;
+}
+.map-error.over {
+  position: absolute; top: 12px; left: 12px; right: 12px; min-height: 0; padding: 12px; z-index: 5;
+  background: var(--surface-1); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: var(--shadow);
+}
+
 .tooltip {
   position: fixed; z-index: 40; pointer-events: none; opacity: 0;
   background: var(--surface-1); border: 1px solid var(--border-strong);
@@ -229,7 +249,8 @@ svg#map text.lbl {
 .lg-cont { width: 220px; height: 12px; border-radius: 3px; }
 .lg-cont-labels { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 4px; }
 .lg-na { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
-.lg-na i { width: 14px; height: 12px; border-radius: 3px; background: var(--nodata); border: 1px solid var(--border); display: inline-block; }
+.lg-na i { width: 14px; height: 12px; border-radius: 3px; background: var(--nodata); border: 1px solid var(--border); display: inline-block; flex: none; }
+.lg-na i.hatch { background: repeating-linear-gradient(45deg, var(--nodata) 0 2.5px, var(--axis) 2.5px 3.5px); }
 
 /* ---------- stats + table ---------- */
 .tiles { display: flex; gap: 10px; flex-wrap: wrap; }
@@ -247,7 +268,9 @@ details.tableview > summary em { font-style: normal; color: var(--muted); font-w
 .tw { max-height: 420px; max-width: 100%; overflow: auto; border-top: 1px solid var(--grid); }
 table.data { width: 100%; min-width: 320px; border-collapse: collapse; font-size: 12.5px; }
 table.data th, table.data td { padding: 5px 14px; text-align: left; border-bottom: 1px solid var(--grid); white-space: nowrap; }
-table.data th { position: sticky; top: 0; background: var(--surface-1); font-weight: 600; color: var(--text-secondary); cursor: pointer; user-select: none; z-index: 1; }
+table.data th { position: sticky; top: 0; background: var(--surface-1); font-weight: 600; color: var(--text-secondary); user-select: none; z-index: 1; }
+table.data th button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+table.data tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 table.data th::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--grid); }
 table.data td.num, table.data th.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.data tbody tr:hover { background: var(--plane); }
@@ -258,8 +281,8 @@ table.data td.rank { color: var(--muted); font-variant-numeric: tabular-nums; }
 .unmatched code { background: var(--plane); padding: 1px 5px; border-radius: 4px; margin: 0 3px 3px 0; display: inline-block; border: 1px solid var(--border); font-size: 11.5px; }
 
 .foot { color: var(--muted); font-size: 11.5px; padding: 0 4px; }
-.foot input { border: 1px solid transparent; background: transparent; padding: 2px 5px; margin-left: -5px; border-radius: 5px; width: 100%; color: var(--muted); font-size: 11.5px; }
-.foot input:hover { border-color: var(--border); }
+.foot textarea { border: 1px solid transparent; background: transparent; padding: 2px 5px; margin-left: -5px; border-radius: 5px; width: 100%; color: var(--muted); font-size: 11.5px; }
+.foot textarea:hover { border-color: var(--border); }
 
 .toolbar { display: flex; gap: 6px; align-items: center; }
 
@@ -273,5 +296,23 @@ table.data td.rank { color: var(--muted); font-variant-numeric: tabular-nums; }
   .app { grid-template-columns: 1fr; }
   /* Map first, controls under it */
   .panel { order: 2; position: static; max-height: none; border-right: 0; border-top: 1px solid var(--border); }
+
+  /* Fingers need bigger targets, and iOS zooms the page on inputs under 16px. */
+  .panel select, .panel input[type="text"], .panel input[type="number"], .panel textarea { font-size: 16px; min-height: 40px; }
+  .btn, .seg button, .check, .panel input[type="range"] { min-height: 40px; }
+  .check { margin: 0; }
+  .check input { width: 20px; height: 20px; }
+  .swatch { width: 40px; height: 40px; }
+  .status button.warn { min-height: 32px; }
+}
+@media (max-width: 600px) {
+  .swatches { gap: 4px; }
+  /* One row of cards, swiped sideways, so the map starts higher. */
+  .tiles { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0; }
+  .tile { flex: none; padding: 7px 11px; min-width: 0; }
+  /* Names wrap so the value column stays on screen. */
+  table.data { min-width: 0; }
+  table.data th, table.data td { padding: 5px 8px; }
+  table.data td:nth-child(2) { white-space: normal; overflow-wrap: anywhere; }
 }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
