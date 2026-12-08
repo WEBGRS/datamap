@@ -28,7 +28,9 @@ DataMap 把这三件事都内置了：
 - 自动识别表头、自动猜测「地区列」与「数值列」
 - 数值容错解析：`$1,234.5万`、`7.2M`、`(1200)` 负数、`3.5%`、`1.2亿`
 - **自动切换底图**：粘贴美国州名时，若当前是世界地图会自动切到美国各州
-- 未匹配的行会明确列出，不静默丢弃
+- 未匹配的行和读不出的数值会明确列出，不静默丢弃
+- 一个名称对应两个地方时（Cook County、St. Louis, MO）列为未匹配，不猜。县可以用 FIPS 或任何官方写法：
+  `Dane County, Wisconsin`、`Orleans Parish, LA`
 
 **地区名匹配**
 ```
@@ -53,7 +55,7 @@ Côte d'Ivoire / Ivory Coast / 科特迪瓦    → Côte d'Ivoire
 - 直接标注只在图形放得下、且不与已有标签重叠时才渲染
 - 统计卡：覆盖数 / 最高 / 最低 / 中位数 / 平均
 
-**导出**：PNG (2×)、SVG（含内联样式）、CSV（连接后的结果）
+**导出**：PNG (2×) 和 SVG 带标题、图例、来源；CSV（连接后的结果）
 
 3,142 个县 · 发散色阶 · 对称分位分级：
 
@@ -76,12 +78,12 @@ npm start           # → http://localhost:8123
 
 | 数据集 | 底图 | 来源 |
 |---|---|---|
-| 各州 GDP 2025 | 美国各州 | U.S. Bureau of Economic Analysis |
+| 各州 GDP 2025 | 美国各州 | U.S. Bureau of Economic Analysis, SAGDP1 |
 | 各州人均 GDP 2025 | 美国各州 | BEA + Census Bureau |
 | 各州实际 GDP 增速 | 美国各州 | BEA（发散色阶，以全国中位数为界） |
 | 各州人口 2025 | 美国各州 | Census Bureau |
-| 各县人口 2024 | 美国各县 | Census Bureau, Vintage 2024 |
-| 各县人口变化 2020→24 | 美国各县 | Census Bureau（发散色阶） |
+| 各县人口 2025 | 美国各县 | Census Bureau, Vintage 2025 |
+| 各县人口变化 2020→25 | 美国各县 | Census Bureau（发散色阶） |
 | 各国 GDP / 人均 GDP / 人口 / 预期寿命 | 世界各国 | World Bank WDI |
 
 > 康涅狄格州 8 个旧县因 2022 年改划为规划区，底图无对应单元，显示为「无数据」——
@@ -106,12 +108,16 @@ build/          数据抓取与生成脚本、色阶校验、浏览器冒烟测�
 ## 重建数据
 
 ```bash
-npm run fetch     # 下载上游原始数据（World Bank / Census / Wikipedia / ISO 3166）
+npm run fetch     # 下载上游原始数据（BEA / Census / World Bank / ISO 3166）
 npm run data      # 生成 data/*.json 与 src/samples.js
 npm run check     # 校验所有色阶：亮度单调、相邻 ΔE、CVD 分离度
 npm run test      # Playwright 冒烟测试：全部示例 + 全部控件 + 导出 + 窄屏
 npm run regress   # 回归测试：多列切换、刷新持久化、清空、连续色阶、发散分布
+npm run unit      # 解析、地区匹配、分级、数据重建检查（不用浏览器）
+npm run ui        # 浏览器检查：标签、加载、导出、保存的设置、手机、键盘
 ```
+
+`npm run fetch` 不会重新下载已有文件，要新数据加 `-- --force`。来源表变了或数值超出范围时，示例生成会停下，不写文件。
 
 `npm run check` 对 7 种色相 × 2 主题 × 3 级数共 42 条顺序色阶
 和 6 条发散色阶做校验，全部通过才退出 0。

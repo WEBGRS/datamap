@@ -1,7 +1,9 @@
 // Parsing, matching and classing checks. No browser, no server.
 // ROOT=<other checkout> runs the same cases against another version.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -136,6 +138,29 @@ same("#23 Jenks: 3 values", classes([1, 50, 100], { method: "jenks", n: 5 }), { 
 same("#23 Jenks: 5 values", classes([1, 2, 50, 90, 100], { method: "jenks", n: 5 }).at, [0, 1, 2, 3, 4]);
 same("#23 single value is one class", classes([5], { method: "jenks", n: 5 }), { n: 1, at: [0] });
 same("log: one positive value is apart from the rest", classes([-5, 0, 3], { method: "log", n: 5 }).at, [0, 0, 1]);
+
+// --- #5 #10 a changed source table stops the rebuild (needs `npm run fetch`)
+const { SAMPLES } = await mod("samples.js");
+same("#10 no invalid numbers in the samples", Object.entries(SAMPLES).filter(([, s]) => /NaN|undefined/.test(s.csv)).map(([k]) => k), []);
+if (fs.existsSync(path.join(HERE, "SAGDP1.csv"))) {
+  const FILES = ["SAGDP1.csv", "SAGDP2.csv", "SAGDP11.csv", "st-est.csv", "co-est.csv", "wb_gdp.json", "wb_pcap.json", "wb_pop.json", "wb_life.json"];
+  const rebuild = (file, edit) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "datamap-"));
+    for (const f of FILES) fs.copyFileSync(path.join(HERE, f), path.join(dir, f));
+    if (file) fs.writeFileSync(path.join(dir, file), edit(fs.readFileSync(path.join(dir, file), "latin1")), "latin1");
+    const out = path.join(dir, "samples.js");
+    const { status } = spawnSync(process.execPath, [path.join(ROOT, "build/build-samples.mjs")], { env: { ...process.env, SRC: dir, OUT: out } });
+    const result = [status === 0, fs.existsSync(out)];
+    fs.rmSync(dir, { recursive: true });
+    return result;
+  };
+  same("#10 intact sources rebuild", rebuild(), [true, true]);
+  same("#10 renamed year column stops it", rebuild("SAGDP1.csv", (t) => t.replace(",2025", ",2025p")), [false, false]);
+  same("#10 reordered lines stop it", rebuild("SAGDP1.csv", (t) => t.replaceAll('"Real GDP (', '"Something else (')), [false, false]);
+  same("#10 a wrong value stops it", rebuild("SAGDP2.csv", (t) => t.replace(/(GeoFIPS[^]*?"06000"[^\n]*,)[\d.]+/, "$11.0")), [false, false]);
+  same("#10 missing population stops it", rebuild("st-est.csv", (t) => t.replace("POPESTIMATE2025", "POP2025")), [false, false]);
+  same("#10 another year from the World Bank stops it", rebuild("wb_pop.json", (t) => t.replaceAll('"date":"2025"', '"date":"2026"')), [false, false]);
+}
 
 console.log(fails ? `\n${fails} FAILING` : "\nall unit checks pass");
 process.exit(fails ? 1 : 0);

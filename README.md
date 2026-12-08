@@ -31,7 +31,9 @@ hand-aligning region names. DataMap has all three built in:
 - Forgiving number parsing: `$1,234.5万`, `7.2M`, `(1200)` for negatives, `3.5%`, `1.2亿`
 - **Automatic basemap switching** — paste US state names while the world map is showing and it
   switches to US states
-- Rows that fail to match are listed explicitly rather than dropped silently
+- Rows that fail to match, and values that can't be read, are listed rather than dropped silently
+- A name that fits two places ("Cook County", "St. Louis, MO") is listed as unmatched, not guessed.
+  Counties match on FIPS or any official name: `Dane County, Wisconsin`, `Orleans Parish, LA`
 
 **Region matching**
 
@@ -63,7 +65,7 @@ Côte d'Ivoire / Ivory Coast / 科特迪瓦    -> Côte d'Ivoire
 - Direct labels render only when the shape has room and the label doesn't collide with another
 - Summary cards: regions covered, max, min, median, mean
 
-**Export**: PNG (2x), SVG (styles inlined), CSV (the joined result)
+**Export**: PNG (2x) and SVG with title, legend and source; CSV (the joined result)
 
 3,142 counties, diverging scale, symmetric-quantile binning:
 
@@ -86,12 +88,12 @@ Running it needs only `index.html`, `src/`, `data/`, and `vendor/`. Drop those o
 
 | Dataset | Basemap | Source |
 |---|---|---|
-| State GDP 2025 | US states | U.S. Bureau of Economic Analysis |
+| State GDP 2025 | US states | U.S. Bureau of Economic Analysis, SAGDP1 |
 | State GDP per capita 2025 | US states | BEA + Census Bureau |
 | State real GDP growth | US states | BEA (diverging, split at the national median) |
 | State population 2025 | US states | Census Bureau |
-| County population 2024 | US counties | Census Bureau, Vintage 2024 |
-| County population change 2020-24 | US counties | Census Bureau (diverging) |
+| County population 2025 | US counties | Census Bureau, Vintage 2025 |
+| County population change 2020-25 | US counties | Census Bureau (diverging) |
 | Country GDP / GDP per capita / population / life expectancy | Countries | World Bank WDI |
 
 > Connecticut's eight former counties became planning regions in 2022, so the basemap has no
@@ -117,12 +119,17 @@ build/          fetch and generation scripts, palette validation, browser smoke 
 ## Rebuilding the data
 
 ```bash
-npm run fetch     # download upstream sources (World Bank / Census / Wikipedia / ISO 3166)
+npm run fetch     # download upstream sources (BEA / Census / World Bank / ISO 3166)
 npm run data      # generate data/*.json and src/samples.js
 npm run check     # validate every scale: monotonic lightness, adjacent dE, CVD separation
 npm run test      # Playwright smoke tests: every sample, every control, exports, narrow viewports
 npm run regress   # regression: column switching, refresh persistence, clearing, continuous ramps, diverging distributions
+npm run unit      # parsing, region matching, class breaks, data rebuild guards (no browser)
+npm run ui        # browser checks: labels, loading, exports, saved sessions, phone, keyboard
 ```
+
+`npm run fetch` keeps files it already has; add `-- --force` for new releases. The sample build
+stops without writing if a source table changes or a value is out of range.
 
 `npm run check` covers 42 sequential scales (7 hues x 2 themes x 3 class counts) and 6 diverging
 scales. It exits 0 only if all of them pass.

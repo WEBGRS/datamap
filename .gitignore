@@ -8,8 +8,8 @@ build/diag-*.mjs
 
 # Raw upstream sources — re-fetch with `npm run fetch`
 build/iso3166.json
-build/wiki_gdp.json
-build/wiki_pop.json
+build/SAGDP*
+build/st-est.csv
 build/wb_*.json
 build/co-est.csv
 build/census_pop.json
