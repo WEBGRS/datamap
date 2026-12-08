@@ -9,6 +9,7 @@
     "fetch": "node build/fetch-sources.mjs",
     "data": "node build/build-data.cjs && node build/build-samples.mjs",
     "check": "node build/check-ramps.mjs",
+    "unit": "node build/unit.mjs",
     "test": "node build/smoke.mjs",
     "regress": "node build/regress.mjs",
     "overflow": "node build/overflow.mjs",

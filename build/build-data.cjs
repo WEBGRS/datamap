@@ -47,15 +47,19 @@ const US_STATES = [
   ["72","PR","Puerto Rico","波多黎各"],
 ];
 
-// Colloquial short forms that normalisation alone would not reach.
+// Short forms that normalisation alone would not reach. A form listed under two
+// states (华盛顿) is ambiguous on purpose: the page reports it instead of guessing.
+// 俄州 and 密州 are left out for the same reason: each is used for three states.
 const US_ALIAS_EXTRA = {
-  DC: ["Washington, D.C.", "Washington DC", "Washington D.C.", "华盛顿特区", "哥伦比亚特区", "Dist. of Columbia"],
-  CA: ["加州"], TX: ["德州", "德克萨斯州", "得州"], NY: ["纽约州"], FL: ["佛州"],
-  PA: ["宾州", "宾夕法尼亚州"], MA: ["麻省", "麻州"], CT: ["康州"], NJ: ["新泽西州"],
-  IL: ["伊州"], WA: ["华盛顿州", "华州"], GA: ["乔治亚", "乔治亚州"], MI: ["密州"],
-  VA: ["弗州"], NC: ["北卡"], SC: ["南卡"], ND: ["北达"], SD: ["南达"],
-  WI: ["威州", "威斯康辛", "威斯康辛州"], MN: ["明州"], MD: ["马州"], OH: ["俄州"],
-  HI: ["夏威夷州"], AK: ["阿拉斯加州"], NM: ["新墨州"], NH: ["新罕布什尔州"],
+  DC: ["Washington, D.C.", "Washington DC", "Washington D.C.", "华盛顿特区", "哥伦比亚特区", "Dist. of Columbia", "华盛顿"],
+  AL: ["Ala."], AZ: ["Ariz.", "亚利桑拿"], AR: ["Ark."], CA: ["加州", "Calif."], CO: ["Colo."], CT: ["康州", "Conn."], DE: ["Del."],
+  FL: ["佛州", "Fla."], GA: ["乔治亚", "Georgia (U.S. state)", "Georgia (US)"], IL: ["伊州", "Ill."], IN: ["Ind."],
+  IA: ["爱荷华", "爱奥华"], KS: ["Kan.", "Kans."], LA: ["路易斯安娜"], MA: ["麻省", "麻州", "Mass."], MI: ["密西根", "Mich."],
+  MN: ["明州", "Minn."], MS: ["Miss."], MD: ["马州"], MT: ["Mont."], NE: ["Neb.", "Nebr."], NV: ["Nev."], NM: ["新墨州"],
+  NC: ["北卡", "北卡罗莱纳"], SC: ["南卡", "南卡罗莱纳"], ND: ["北达", "北达科塔"], SD: ["南达", "南达科塔"],
+  OK: ["俄克拉荷马", "Okla."], OR: ["Ore."], PA: ["宾州", "Penn.", "Penna."], RI: ["罗德岛"], TN: ["Tenn."],
+  TX: ["德州", "得州", "德克萨斯", "Tex."], VA: ["弗州", "维吉尼亚"], WA: ["华州", "华盛顿", "Wash."], WV: ["西维吉尼亚", "W. Va."],
+  WI: ["威州", "威斯康辛", "Wis.", "Wisc."], WY: ["Wyo."],
 };
 
 const usTopo = JSON.parse(fs.readFileSync(path.join(DATA, "us-states-10m.json"), "utf8"));
@@ -66,13 +70,18 @@ const usRegions = US_STATES.filter(([fips]) => usIds.has(fips)).map(([id, abbr, 
 }));
 console.log("us states:", usRegions.length, "of", usIds.size, "geometries");
 
-// --- US counties: fips -> "County, ST" ---
+// --- US counties: match.js resolves "Dane County, Wisconsin" from base + FIPS ---
 const cTopo = JSON.parse(fs.readFileSync(path.join(DATA, "us-counties-10m.json"), "utf8"));
 const fipsToAbbr = Object.fromEntries(US_STATES.map(([f, a]) => [f, a]));
+// Same-named city and county inside one state need the type in their label.
+const CITY_PAIRS = {
+  24005: "County", 24510: "city", 29189: "County", 29510: "city", 51059: "County", 51600: "city",
+  51067: "County", 51620: "city", 51159: "County", 51760: "city", 51161: "County", 51770: "city",
+};
 const countyRegions = cTopo.objects.counties.geometries.map((g) => {
-  const st = fipsToAbbr[String(g.id).slice(0, 2)] || "";
-  const nm = g.properties.name;
-  return { id: String(g.id), name: st ? `${nm}, ${st}` : nm, zh: "", aliases: [String(g.id), nm, `${nm} County, ${st}`, `${nm}, ${st}`, `${nm} ${st}`] };
+  const id = String(g.id), base = g.properties.name, st = fipsToAbbr[id.slice(0, 2)] || "";
+  const label = CITY_PAIRS[id] ? `${base} ${CITY_PAIRS[id]}` : base;
+  return { id, name: st ? `${label}, ${st}` : label, base };
 });
 console.log("us counties:", countyRegions.length);
 
@@ -91,10 +100,10 @@ const EXTRA = {
 const ALIAS_EXTRA = {
   CN: ["中国", "中华人民共和国", "China", "Mainland China", "PRC", "People's Republic of China"],
   US: ["美国", "United States", "United States of America", "USA", "U.S.", "U.S.A.", "America"],
-  GB: ["英国", "United Kingdom", "UK", "Great Britain", "Britain", "England"],
+  GB: ["英国", "United Kingdom", "UK", "Great Britain", "Britain"],
   RU: ["俄罗斯", "俄国", "Russia", "Russian Federation"],
-  KR: ["韩国", "南韩", "South Korea", "Korea, South", "Republic of Korea", "Korea"],
-  KP: ["朝鲜", "北朝鲜", "North Korea", "Korea, North", "DPRK"],
+  KR: ["韩国", "南韩", "South Korea", "Korea, South", "Republic of Korea", "Korea, Rep.", "Korea"],
+  KP: ["朝鲜", "北朝鲜", "North Korea", "Korea, North", "DPRK", "Korea, Dem. People's Rep.", "Democratic People's Republic of Korea"],
   IR: ["伊朗", "Iran", "Iran, Islamic Rep."],
   VN: ["越南", "Vietnam", "Viet Nam"],
   LA: ["老挝", "Laos", "Lao PDR"],
@@ -102,7 +111,7 @@ const ALIAS_EXTRA = {
   VE: ["委内瑞拉", "Venezuela", "Venezuela, RB"],
   BO: ["玻利维亚", "Bolivia"],
   TZ: ["坦桑尼亚", "Tanzania"],
-  CD: ["刚果（金）", "刚果民主共和国", "DR Congo", "Democratic Republic of the Congo", "Congo, Dem. Rep.", "Congo-Kinshasa", "Zaire"],
+  CD: ["刚果（金）", "刚果民主共和国", "DR Congo", "Democratic Republic of the Congo", "Democratic Republic of Congo", "Congo, Dem. Rep.", "Congo-Kinshasa", "Zaire"],
   CG: ["刚果（布）", "刚果共和国", "Republic of the Congo", "Congo, Rep.", "Congo-Brazzaville", "Congo"],
   CI: ["科特迪瓦", "象牙海岸", "Ivory Coast", "Cote d'Ivoire", "Côte d’Ivoire"],
   CZ: ["捷克", "Czech Republic", "Czechia"],
@@ -114,9 +123,13 @@ const ALIAS_EXTRA = {
   AE: ["阿联酋", "UAE", "United Arab Emirates"],
   EG: ["埃及", "Egypt", "Egypt, Arab Rep."],
   HK: ["香港", "Hong Kong", "Hong Kong SAR, China"],
-  MO: ["澳门", "Macao", "Macau"],
-  TW: ["台湾", "Taiwan", "Chinese Taipei", "Taiwan, China"],
-  SLB: [], // placeholder ignored
+  MO: ["澳门", "Macao", "Macau", "Macao SAR, China"],
+  TW: ["台湾", "Taiwan", "Chinese Taipei", "Taiwan, China", "Republic of China", "China, Republic of", "台湾省"],
+  // World Bank and everyday names that neither ISO nor CLDR lists.
+  KG: ["Kyrgyz Republic"], SK: ["Slovak Republic"], PS: ["West Bank and Gaza", "巴勒斯坦"],
+  VC: ["St. Vincent and the Grenadines"], MF: ["St. Martin (French part)"], NR: ["Naoero"],
+  FM: ["Micronesia, Fed. Sts.", "Federated States of Micronesia"], YE: ["Yemen, Rep."], SO: ["Somalia, Fed. Rep."],
+  TL: ["East Timor"], PR: ["Puerto Rico (US)"], SA: ["沙特"], AU: ["澳洲"], BA: ["波黑", "Bosnia"], TT: ["Trinidad"], AG: ["Antigua"],
 };
 
 const wTopo = JSON.parse(fs.readFileSync(path.join(DATA, "world-countries-50m.json"), "utf8"));
